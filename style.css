@@ -1,6 +1,19 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 Stylesheet
+   Hydro Turbine Thread-Winding — Phase 1 & Phase 2 Stylesheet
    ========================================================================== */
+
+:root {
+  --hud-bg-top: rgba(12, 24, 36, 0.88);
+  --hud-bg-bottom: rgba(7, 15, 24, 0.92);
+  --hud-border: rgba(83, 134, 163, 0.38);
+  --hud-border-bright: rgba(76, 214, 228, 0.45);
+  --hud-cyan: #5ce0ec;
+  --hud-teal: #2db3c4;
+  --hud-amber: #e2a23b;
+  --hud-text: #d9ebf5;
+  --hud-text-muted: #7da1b8;
+  --hud-track: rgba(5, 13, 21, 0.9);
+}
 
 *,
 *::before,
@@ -16,13 +29,16 @@ body {
   height: 100%;
   overflow: hidden;
   background-color: #050b12;
+  color: var(--hud-text);
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   user-select: none;
 }
 
 .game-shell {
+  position: relative;
   width: 100vw;
   height: 100vh;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -34,4 +50,349 @@ body {
   width: 100%;
   height: 100%;
   image-rendering: auto;
+}
+
+/* ==========================================================================
+   Phase 2 — Single-Screen Industrial HUD Overlay
+   ========================================================================== */
+
+.hud-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: clamp(8px, 1.4vmin, 16px) clamp(10px, 1.8vw, 20px);
+}
+
+/* Base dark metallic panel with subtle inner highlight and corner accents */
+.hud-panel {
+  position: relative;
+  background: linear-gradient(180deg, var(--hud-bg-top) 0%, var(--hud-bg-bottom) 100%);
+  border: 1px solid var(--hud-border);
+  border-radius: 6px;
+  box-shadow:
+    inset 0 1px 0 rgba(131, 169, 196, 0.2),
+    0 6px 20px rgba(2, 7, 13, 0.65),
+    0 0 14px rgba(45, 179, 196, 0.08);
+  backdrop-filter: blur(4px);
+}
+
+.hud-panel::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--hud-border-bright), transparent);
+}
+
+.hud-label {
+  font-size: clamp(9px, 0.72vw, 11px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hud-text-muted);
+}
+
+.hud-value {
+  font-size: clamp(11px, 0.9vw, 14px);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--hud-text);
+}
+
+.hud-value--accent {
+  color: var(--hud-cyan);
+  text-shadow: 0 0 10px rgba(92, 224, 236, 0.28);
+}
+
+/* Glowing status LEDs */
+.status-led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-led--teal {
+  background-color: var(--hud-cyan);
+  box-shadow: 0 0 8px var(--hud-cyan), 0 0 2px #ffffff;
+}
+
+.status-led--amber {
+  background-color: var(--hud-amber);
+  box-shadow: 0 0 8px rgba(226, 162, 59, 0.85);
+}
+
+/* --- Top HUD Row -------------------------------------------------------- */
+
+.hud-top {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.35fr) auto minmax(240px, 1.35fr);
+  align-items: stretch;
+  gap: clamp(8px, 1.2vw, 16px);
+}
+
+.hud-mission {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.2vw, 16px);
+  padding: clamp(7px, 0.9vmin, 11px) clamp(10px, 1.2vw, 16px);
+}
+
+.hud-level-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(16, 52, 68, 0.72);
+  border: 1px solid rgba(92, 224, 236, 0.42);
+  border-radius: 4px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: clamp(11px, 0.95vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--hud-cyan);
+  white-space: nowrap;
+  box-shadow: inset 0 0 10px rgba(45, 179, 196, 0.16);
+}
+
+.hud-objective {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hud-objective .hud-value {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(6px, 0.8vmin, 10px) clamp(16px, 2vw, 28px);
+  min-width: clamp(110px, 11vw, 146px);
+}
+
+.hud-timer-value {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(18px, 1.7vw, 25px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  color: #e6f9fc;
+  text-shadow: 0 0 12px rgba(92, 224, 236, 0.42);
+}
+
+.hud-telemetry {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(10px, 1.2vw, 16px);
+  padding: clamp(7px, 0.9vmin, 11px) clamp(10px, 1.2vw, 16px);
+}
+
+.hud-meter-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hud-meter-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-meter-readout {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(10px, 0.78vw, 12px);
+  font-weight: 600;
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+
+/* Progress / Meter Tracks */
+.hud-bar-track {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  background: var(--hud-track);
+  border: 1px solid rgba(83, 134, 163, 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.hud-bar-track--spool {
+  height: 10px;
+}
+
+.hud-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.2s ease;
+}
+
+.hud-bar-fill--tension {
+  background: linear-gradient(90deg, #2db3c4 0%, #5ce0ec 58%, #e2a23b 88%, #d95b43 100%);
+  box-shadow: 0 0 10px rgba(92, 224, 236, 0.45);
+}
+
+.hud-bar-marker {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 6px #ffffff;
+  transform: translateX(-50%);
+}
+
+.hud-bar-fill--fog {
+  background: linear-gradient(90deg, #1b6578 0%, #53c7d6 100%);
+  box-shadow: 0 0 8px rgba(83, 199, 214, 0.4);
+}
+
+.hud-bar-fill--spool {
+  background: linear-gradient(90deg, #14798c 0%, #37c7d8 65%, #7df2fc 100%);
+  box-shadow: 0 0 12px rgba(92, 224, 236, 0.5);
+}
+
+/* --- Bottom HUD Area ---------------------------------------------------- */
+
+.hud-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.9vmin, 10px);
+}
+
+.hud-bottom-panels {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: clamp(10px, 1.5vw, 20px);
+}
+
+.hud-spool,
+.hud-status {
+  width: clamp(235px, 23vw, 315px);
+  padding: clamp(8px, 1vmin, 11px) clamp(10px, 1.2vw, 15px);
+}
+
+.hud-spool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hud-status {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hud-status-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-status-tag {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--hud-teal);
+  padding: 1px 6px;
+  border: 1px solid rgba(45, 179, 196, 0.35);
+  border-radius: 3px;
+  background: rgba(11, 49, 61, 0.55);
+}
+
+.hud-status-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-status-text {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: clamp(10px, 0.8vw, 12px);
+  letter-spacing: 0.05em;
+  color: var(--hud-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Bottom Control Guide */
+.hud-controls {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(8px, 1.2vw, 16px);
+  padding: 6px clamp(12px, 1.6vw, 20px);
+}
+
+.control-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.control-key {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: clamp(9px, 0.72vw, 11px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--hud-cyan);
+  background: rgba(14, 41, 56, 0.9);
+  border: 1px solid rgba(92, 224, 236, 0.42);
+  border-radius: 3px;
+  padding: 2px 7px;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.control-desc {
+  font-size: clamp(10px, 0.78vw, 12px);
+  color: var(--hud-text);
+  letter-spacing: 0.03em;
+}
+
+.control-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(131, 169, 196, 0.25);
+}
+
+/* Compact adjustments for narrower viewports while keeping single-screen fit */
+@media (max-width: 920px) {
+  .hud-top {
+    grid-template-columns: 1fr auto;
+  }
+
+  .hud-telemetry {
+    grid-column: 1 / -1;
+  }
+
+  .hud-spool,
+  .hud-status {
+    width: clamp(190px, 44vw, 280px);
+  }
 }

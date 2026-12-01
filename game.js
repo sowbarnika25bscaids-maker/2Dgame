@@ -1,16 +1,17 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1: Project Setup & Game Canvas
+   Hydro Turbine Thread-Winding — Phase 1 & Phase 2
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
      1. Configuration & Color Palette
-     2. Viewport & Game State
+     2. Viewport, Game State & HUD References
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
      5. Main Game Loop & Delta Time
      6. Update Logic
      7. Render Pipeline & Environment Drawing
-     8. Bootstrapping
+     8. HUD Display Synchronization (Phase 2)
+     9. Bootstrapping
    ========================================================================== */
 
 "use strict";
@@ -76,7 +77,34 @@ const gameState = {
   elapsedTime: 0,
   turbineAngle: 0,
   motes: [],
-  bubbles: []
+  bubbles: [],
+  // Phase 2 placeholder HUD values (driven by gameplay in future phases)
+  hud: {
+    levelText: "LEVEL 01",
+    objectiveText: "COMPLETE THE THREAD PATTERN",
+    spoolRemaining: 168,
+    spoolCapacity: 200,
+    timerSeconds: 120,
+    tensionPercent: 38,
+    tensionLabel: "NOMINAL",
+    fogVisibilityPercent: 92,
+    fogLabel: "CLEAR",
+    statusText: "PIT STANDBY · AWAITING INTERACTION"
+  }
+};
+
+const hudElements = {
+  level: null,
+  objective: null,
+  timer: null,
+  tensionValue: null,
+  tensionFill: null,
+  tensionMarker: null,
+  fogValue: null,
+  fogFill: null,
+  spoolValue: null,
+  spoolFill: null,
+  statusText: null
 };
 
 /* ==========================================================================
@@ -84,8 +112,8 @@ const gameState = {
    ========================================================================== */
 
 /**
- * Sets up the canvas, initial ambient particles, resize handling,
- * and starts the requestAnimationFrame loop.
+ * Sets up the canvas, initial ambient particles, HUD placeholders,
+ * resize handling, and starts the requestAnimationFrame loop.
  */
 function initGame() {
   const canvas = document.getElementById("gameCanvas");
@@ -102,6 +130,7 @@ function initGame() {
   viewport.ctx = ctx;
 
   initAmbientParticles();
+  initHud();
   resizeCanvas();
 
   window.addEventListener("resize", resizeCanvas);
@@ -1020,7 +1049,96 @@ function drawAtmosphere(ctx) {
 }
 
 /* ==========================================================================
-   8. Bootstrapping
+   8. HUD Display Synchronization (Phase 2)
+   ========================================================================== */
+
+/**
+ * Caches HUD DOM elements and populates initial placeholder values.
+ */
+function initHud() {
+  hudElements.level = document.getElementById("hudLevel");
+  hudElements.objective = document.getElementById("hudObjective");
+  hudElements.timer = document.getElementById("hudTimer");
+  hudElements.tensionValue = document.getElementById("hudTensionValue");
+  hudElements.tensionFill = document.getElementById("hudTensionFill");
+  hudElements.tensionMarker = document.getElementById("hudTensionMarker");
+  hudElements.fogValue = document.getElementById("hudFogValue");
+  hudElements.fogFill = document.getElementById("hudFogFill");
+  hudElements.spoolValue = document.getElementById("hudSpoolValue");
+  hudElements.spoolFill = document.getElementById("hudSpoolFill");
+  hudElements.statusText = document.getElementById("hudStatusText");
+
+  syncHudDisplay();
+}
+
+/**
+ * Updates HUD element text and bar widths from gameState.hud.
+ */
+function syncHudDisplay() {
+  const hud = gameState.hud;
+
+  if (hudElements.level) {
+    hudElements.level.textContent = hud.levelText;
+  }
+
+  if (hudElements.objective) {
+    hudElements.objective.textContent = hud.objectiveText;
+  }
+
+  if (hudElements.timer) {
+    hudElements.timer.textContent = formatTimer(hud.timerSeconds);
+  }
+
+  const tensionPct = Math.max(0, Math.min(100, hud.tensionPercent));
+  if (hudElements.tensionValue) {
+    hudElements.tensionValue.textContent = `${tensionPct}% · ${hud.tensionLabel}`;
+  }
+  if (hudElements.tensionFill) {
+    hudElements.tensionFill.style.width = `${tensionPct}%`;
+  }
+  if (hudElements.tensionMarker) {
+    hudElements.tensionMarker.style.left = `${tensionPct}%`;
+  }
+
+  const fogPct = Math.max(0, Math.min(100, hud.fogVisibilityPercent));
+  if (hudElements.fogValue) {
+    hudElements.fogValue.textContent = `${fogPct}% · ${hud.fogLabel}`;
+  }
+  if (hudElements.fogFill) {
+    hudElements.fogFill.style.width = `${fogPct}%`;
+  }
+
+  const spoolRatio = hud.spoolCapacity > 0
+    ? Math.max(0, Math.min(1, hud.spoolRemaining / hud.spoolCapacity))
+    : 0;
+  const spoolPct = Math.round(spoolRatio * 100);
+  if (hudElements.spoolValue) {
+    hudElements.spoolValue.textContent =
+      `${hud.spoolRemaining} / ${hud.spoolCapacity} m (${spoolPct}%)`;
+  }
+  if (hudElements.spoolFill) {
+    hudElements.spoolFill.style.width = `${spoolPct}%`;
+  }
+
+  if (hudElements.statusText) {
+    hudElements.statusText.textContent = hud.statusText;
+  }
+}
+
+/**
+ * Formats seconds into MM:SS for the countdown timer display.
+ * @param {number} totalSeconds
+ * @returns {string}
+ */
+function formatTimer(totalSeconds) {
+  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+/* ==========================================================================
+   9. Bootstrapping
    ========================================================================== */
 
 window.addEventListener("DOMContentLoaded", initGame);
