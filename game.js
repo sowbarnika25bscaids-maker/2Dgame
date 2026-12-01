@@ -1,0 +1,1026 @@
+/* ==========================================================================
+   Hydro Turbine Thread-Winding — Phase 1: Project Setup & Game Canvas
+   ==========================================================================
+   Pure vanilla HTML5 Canvas 2D implementation.
+   Sections:
+     1. Configuration & Color Palette
+     2. Viewport & Game State
+     3. Initialization & Event Listeners
+     4. Canvas Resize & Logical Coordinate System
+     5. Main Game Loop & Delta Time
+     6. Update Logic
+     7. Render Pipeline & Environment Drawing
+     8. Bootstrapping
+   ========================================================================== */
+
+"use strict";
+
+/* ==========================================================================
+   1. Configuration & Color Palette
+   ========================================================================== */
+
+const GAME_CONFIG = {
+  logicalWidth: 1280,
+  logicalHeight: 720,
+  maxDeltaTime: 0.05, // Clamp dt (seconds) to avoid jumps after tab switch
+  maxDevicePixelRatio: 2,
+  waterLevelY: 568,
+  turbineCenterX: 640,
+  turbineCenterY: 318,
+  turbineIdleSpeed: 0.28, // Gentle ambient rotation (radians/sec)
+  moteCount: 34,
+  bubbleCount: 18
+};
+
+const PALETTE = {
+  letterboxBg: "#04090f",
+  wallTop: "#06101a",
+  wallMid: "#0a1b2b",
+  wallBottom: "#06131f",
+  recessedWall: "#071420",
+  steelDark: "#142230",
+  steelMid: "#233648",
+  steelLight: "#3b566e",
+  steelHighlight: "#6789a3",
+  steelEdge: "#83a9c4",
+  tealDark: "#0b313d",
+  tealMid: "#14596b",
+  tealGlow: "#2db3c4",
+  tealBright: "#6ce5f0",
+  amberDim: "#5e4318",
+  amberGlow: "#e2a23b",
+  waterSurface: "#39a9b8",
+  waterTop: "#0c3547",
+  waterMid: "#072230",
+  waterDeep: "#030e17"
+};
+
+/* ==========================================================================
+   2. Viewport & Game State
+   ========================================================================== */
+
+const viewport = {
+  canvas: null,
+  ctx: null,
+  cssWidth: 0,
+  cssHeight: 0,
+  dpr: 1,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0
+};
+
+const gameState = {
+  isRunning: false,
+  lastTimestamp: 0,
+  elapsedTime: 0,
+  turbineAngle: 0,
+  motes: [],
+  bubbles: []
+};
+
+/* ==========================================================================
+   3. Initialization & Event Listeners
+   ========================================================================== */
+
+/**
+ * Sets up the canvas, initial ambient particles, resize handling,
+ * and starts the requestAnimationFrame loop.
+ */
+function initGame() {
+  const canvas = document.getElementById("gameCanvas");
+  if (!canvas) {
+    return;
+  }
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return;
+  }
+
+  viewport.canvas = canvas;
+  viewport.ctx = ctx;
+
+  initAmbientParticles();
+  resizeCanvas();
+
+  window.addEventListener("resize", resizeCanvas);
+
+  // Start the main game loop
+  gameState.isRunning = true;
+  gameState.lastTimestamp = 0;
+  requestAnimationFrame(gameLoop);
+}
+
+/**
+ * Initializes subtle floating air motes and underwater bubbles
+ * to give the hydroelectric pit atmospheric depth.
+ */
+function initAmbientParticles() {
+  gameState.motes = [];
+  for (let i = 0; i < GAME_CONFIG.moteCount; i++) {
+    gameState.motes.push({
+      x: Math.random() * GAME_CONFIG.logicalWidth,
+      y: Math.random() * (GAME_CONFIG.waterLevelY - 40) + 20,
+      radius: 0.8 + Math.random() * 1.8,
+      speedY: -4 - Math.random() * 7,
+      driftAmp: 6 + Math.random() * 10,
+      driftFreq: 0.5 + Math.random() * 0.9,
+      phase: Math.random() * Math.PI * 2,
+      alpha: 0.12 + Math.random() * 0.25
+    });
+  }
+
+  gameState.bubbles = [];
+  for (let i = 0; i < GAME_CONFIG.bubbleCount; i++) {
+    gameState.bubbles.push({
+      x: 160 + Math.random() * (GAME_CONFIG.logicalWidth - 320),
+      y: GAME_CONFIG.waterLevelY + 12 + Math.random() * (GAME_CONFIG.logicalHeight - GAME_CONFIG.waterLevelY - 20),
+      radius: 1.5 + Math.random() * 3.0,
+      speedY: 12 + Math.random() * 18,
+      phase: Math.random() * Math.PI * 2,
+      alpha: 0.18 + Math.random() * 0.28
+    });
+  }
+}
+
+/* ==========================================================================
+   4. Canvas Resize & Logical Coordinate System
+   ========================================================================== */
+
+/**
+ * Keeps the canvas responsive to the browser window while preserving
+ * the 16:9 logical coordinate system without stretching graphics.
+ */
+function resizeCanvas() {
+  const canvas = viewport.canvas;
+  if (!canvas) {
+    return;
+  }
+
+  const cssWidth = window.innerWidth;
+  const cssHeight = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, GAME_CONFIG.maxDevicePixelRatio);
+
+  canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
+  canvas.height = Math.max(1, Math.floor(cssHeight * dpr));
+
+  const scaleX = cssWidth / GAME_CONFIG.logicalWidth;
+  const scaleY = cssHeight / GAME_CONFIG.logicalHeight;
+  const scale = Math.min(scaleX, scaleY);
+
+  const renderedWidth = GAME_CONFIG.logicalWidth * scale;
+  const renderedHeight = GAME_CONFIG.logicalHeight * scale;
+
+  viewport.cssWidth = cssWidth;
+  viewport.cssHeight = cssHeight;
+  viewport.dpr = dpr;
+  viewport.scale = scale;
+  viewport.offsetX = (cssWidth - renderedWidth) * 0.5;
+  viewport.offsetY = (cssHeight - renderedHeight) * 0.5;
+}
+
+/**
+ * Resets transform to full physical canvas, clears letterbox margins,
+ * then applies the aspect-preserving logical coordinate transform.
+ */
+function beginLogicalFrame(ctx) {
+  const { canvas, dpr, scale, offsetX, offsetY } = viewport;
+
+  // Clear entire physical canvas
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = PALETTE.letterboxBg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Map logical coordinates (0..1280, 0..720) to centered viewport
+  ctx.setTransform(
+    dpr * scale,
+    0,
+    0,
+    dpr * scale,
+    dpr * offsetX,
+    dpr * offsetY
+  );
+
+  // Clip drawing strictly to the logical game area
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, GAME_CONFIG.logicalWidth, GAME_CONFIG.logicalHeight);
+  ctx.clip();
+}
+
+function endLogicalFrame(ctx) {
+  ctx.restore();
+}
+
+/* ==========================================================================
+   5. Main Game Loop & Delta Time
+   ========================================================================== */
+
+/**
+ * Main animation frame loop driven by requestAnimationFrame.
+ * @param {DOMHighResTimeStamp} timestamp
+ */
+function gameLoop(timestamp) {
+  if (!gameState.isRunning) {
+    return;
+  }
+
+  if (gameState.lastTimestamp === 0) {
+    gameState.lastTimestamp = timestamp;
+  }
+
+  // Compute delta time in seconds and clamp to keep simulation stable
+  const rawDelta = (timestamp - gameState.lastTimestamp) / 1000;
+  const dt = Math.min(Math.max(rawDelta, 0), GAME_CONFIG.maxDeltaTime);
+  gameState.lastTimestamp = timestamp;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(gameLoop);
+}
+
+/* ==========================================================================
+   6. Update Logic
+   ========================================================================== */
+
+/**
+ * Updates ambient environmental motion for Phase 1.
+ * @param {number} dt - Elapsed time since last frame in seconds.
+ */
+function update(dt) {
+  gameState.elapsedTime += dt;
+
+  // Gentle idle turbine rotation
+  gameState.turbineAngle =
+    (gameState.turbineAngle + GAME_CONFIG.turbineIdleSpeed * dt) % (Math.PI * 2);
+
+  // Update floating air motes
+  for (let i = 0; i < gameState.motes.length; i++) {
+    const mote = gameState.motes[i];
+    mote.y += mote.speedY * dt;
+    if (mote.y < 20) {
+      mote.y = GAME_CONFIG.waterLevelY - 25;
+      mote.x = Math.random() * GAME_CONFIG.logicalWidth;
+    }
+  }
+
+  // Update rising underwater bubbles
+  for (let i = 0; i < gameState.bubbles.length; i++) {
+    const bubble = gameState.bubbles[i];
+    bubble.y -= bubble.speedY * dt;
+    if (bubble.y < GAME_CONFIG.waterLevelY + 6) {
+      bubble.y = GAME_CONFIG.logicalHeight - 8;
+      bubble.x = 160 + Math.random() * (GAME_CONFIG.logicalWidth - 320);
+    }
+  }
+}
+
+/* ==========================================================================
+   7. Render Pipeline & Environment Drawing
+   ========================================================================== */
+
+/**
+ * Renders one complete frame of the hydroelectric turbine pit environment.
+ */
+function render() {
+  const ctx = viewport.ctx;
+  if (!ctx) {
+    return;
+  }
+
+  beginLogicalFrame(ctx);
+
+  drawIndustrialBackground(ctx);
+  drawBackgroundPipes(ctx);
+  drawTurbineStructure(ctx);
+  drawMetallicPlatforms(ctx);
+  drawForegroundPipes(ctx);
+  drawWaterArea(ctx);
+  drawSubtleLighting(ctx);
+  drawAtmosphere(ctx);
+
+  endLogicalFrame(ctx);
+}
+
+/* --- 7.1 Dark Industrial Background ------------------------------------- */
+
+function drawIndustrialBackground(ctx) {
+  const w = GAME_CONFIG.logicalWidth;
+  const h = GAME_CONFIG.logicalHeight;
+
+  // Deep abyssal blue-teal base wall gradient
+  const wallGrad = ctx.createLinearGradient(0, 0, 0, h);
+  wallGrad.addColorStop(0, PALETTE.wallTop);
+  wallGrad.addColorStop(0.55, PALETTE.wallMid);
+  wallGrad.addColorStop(1, PALETTE.wallBottom);
+  ctx.fillStyle = wallGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Distant recessed bulkhead panels
+  ctx.fillStyle = PALETTE.recessedWall;
+  const panelWidth = 180;
+  for (let x = 110; x < w - 180; x += 220) {
+    ctx.fillRect(x, 65, panelWidth, 490);
+    ctx.strokeStyle = "rgba(103, 137, 163, 0.08)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 6, 72, panelWidth - 12, 476);
+  }
+
+  // Vertical structural steel ribs / pit columns
+  const ribPositions = [18, 220, 445, 835, 1060, 1234];
+  for (let i = 0; i < ribPositions.length; i++) {
+    const rx = ribPositions[i];
+    const ribGrad = ctx.createLinearGradient(rx, 0, rx + 28, 0);
+    ribGrad.addColorStop(0, "#0b1622");
+    ribGrad.addColorStop(0.45, "#192a3a");
+    ribGrad.addColorStop(1, "#09121c");
+    ctx.fillStyle = ribGrad;
+    ctx.fillRect(rx, 0, 28, GAME_CONFIG.waterLevelY + 60);
+
+    // Subtle rivet column along each steel rib
+    ctx.fillStyle = "rgba(131, 169, 196, 0.16)";
+    for (let ry = 76; ry < GAME_CONFIG.waterLevelY; ry += 42) {
+      ctx.beginPath();
+      ctx.arc(rx + 14, ry, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Horizontal structural cross-girders in the background
+  const girderYs = [138, 392];
+  for (let i = 0; i < girderYs.length; i++) {
+    const gy = girderYs[i];
+    const girderGrad = ctx.createLinearGradient(0, gy, 0, gy + 22);
+    girderGrad.addColorStop(0, "#1c2e3f");
+    girderGrad.addColorStop(0.5, "#111f2c");
+    girderGrad.addColorStop(1, "#081119");
+    ctx.fillStyle = girderGrad;
+    ctx.fillRect(0, gy, w, 22);
+
+    ctx.fillStyle = "rgba(131, 169, 196, 0.14)";
+    ctx.fillRect(0, gy, w, 1.5);
+  }
+
+  // Overhead gantry ceiling beam
+  const ceilingGrad = ctx.createLinearGradient(0, 0, 0, 46);
+  ceilingGrad.addColorStop(0, "#0b1520");
+  ceilingGrad.addColorStop(0.75, "#172736");
+  ceilingGrad.addColorStop(1, "#0a131c");
+  ctx.fillStyle = ceilingGrad;
+  ctx.fillRect(0, 0, w, 46);
+
+  ctx.fillStyle = "rgba(103, 137, 163, 0.25)";
+  ctx.fillRect(0, 44, w, 2);
+
+  // Subtle overhead light fixtures along the gantry
+  const lampXs = [270, 640, 1010];
+  for (let i = 0; i < lampXs.length; i++) {
+    drawCeilingLamp(ctx, lampXs[i], 46);
+  }
+}
+
+function drawCeilingLamp(ctx, cx, y) {
+  // Housing trapezoid
+  ctx.fillStyle = "#1d2f40";
+  ctx.beginPath();
+  ctx.moveTo(cx - 38, y);
+  ctx.lineTo(cx + 38, y);
+  ctx.lineTo(cx + 28, y + 14);
+  ctx.lineTo(cx - 28, y + 14);
+  ctx.closePath();
+  ctx.fill();
+
+  // Glowing teal-white lens strip
+  ctx.fillStyle = "#9feaf2";
+  ctx.fillRect(cx - 22, y + 12, 44, 4);
+}
+
+/* --- 7.2 Industrial Pipes ----------------------------------------------- */
+
+function drawBackgroundPipes(ctx) {
+  // Upper horizontal intake manifold pipes feeding the turbine housing
+  drawHorizontalPipe(ctx, 45, 110, 520, 26, "#1f3243", "#385269", "#101b26");
+  drawHorizontalPipe(ctx, 715, 110, 520, 26, "#1f3243", "#385269", "#101b26");
+
+  // Lower horizontal cooling conduits
+  drawHorizontalPipe(ctx, 90, 212, 405, 18, "#192a39", "#2e465b", "#0e1822");
+  drawHorizontalPipe(ctx, 785, 212, 405, 18, "#192a39", "#2e465b", "#0e1822");
+
+  // Pipe joint flanges on upper manifold
+  drawVerticalFlange(ctx, 240, 104, 14, 38);
+  drawVerticalFlange(ctx, 430, 104, 14, 38);
+  drawVerticalFlange(ctx, 850, 104, 14, 38);
+  drawVerticalFlange(ctx, 1040, 104, 14, 38);
+
+  // Left & Right side vertical penstock pipes descending into the water
+  drawVerticalPipe(ctx, 64, 46, 565, 42, "#1c2e3f", "#3a566e", "#0d1721");
+  drawVerticalPipe(ctx, 1174, 46, 565, 42, "#1c2e3f", "#3a566e", "#0d1721");
+
+  // Horizontal flanges on main vertical penstocks
+  const flangeYs = [108, 250, 395, 515];
+  for (let i = 0; i < flangeYs.length; i++) {
+    drawHorizontalFlange(ctx, 57, flangeYs[i], 56, 13);
+    drawHorizontalFlange(ctx, 1167, flangeYs[i], 56, 13);
+  }
+
+  // Industrial pressure gauges mounted on side conduits
+  drawPressureGauge(ctx, 145, 184, 18, -0.6);
+  drawPressureGauge(ctx, 1135, 184, 18, 0.35);
+}
+
+function drawForegroundPipes(ctx) {
+  // Secondary drainage pipes flanking the central pit descending into the water
+  drawVerticalPipe(ctx, 136, 480, 160, 20, "#1c2e3f", "#365066", "#0d1721");
+  drawVerticalPipe(ctx, 1124, 480, 160, 20, "#1c2e3f", "#365066", "#0d1721");
+
+  drawHorizontalFlange(ctx, 131, 535, 30, 10);
+  drawHorizontalFlange(ctx, 1119, 535, 30, 10);
+
+  // Valve wheel accent on left pipe
+  drawValveWheel(ctx, 114, 326, 16);
+  drawValveWheel(ctx, 1166, 326, 16);
+}
+
+function drawHorizontalPipe(ctx, x, y, width, height, darkColor, lightColor, shadowColor) {
+  const grad = ctx.createLinearGradient(0, y, 0, y + height);
+  grad.addColorStop(0, shadowColor);
+  grad.addColorStop(0.28, lightColor);
+  grad.addColorStop(0.6, darkColor);
+  grad.addColorStop(1, shadowColor);
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, width, height);
+
+  // Crisp top specular edge
+  ctx.fillStyle = "rgba(131, 169, 196, 0.25)";
+  ctx.fillRect(x, y + 2, width, 1.5);
+}
+
+function drawVerticalPipe(ctx, x, y, height, width, darkColor, lightColor, shadowColor) {
+  const grad = ctx.createLinearGradient(x, 0, x + width, 0);
+  grad.addColorStop(0, shadowColor);
+  grad.addColorStop(0.3, lightColor);
+  grad.addColorStop(0.65, darkColor);
+  grad.addColorStop(1, shadowColor);
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, width, height);
+
+  // Specular vertical highlight
+  ctx.fillStyle = "rgba(131, 169, 196, 0.22)";
+  ctx.fillRect(x + width * 0.25, y, 2, height);
+}
+
+function drawVerticalFlange(ctx, x, y, width, height) {
+  const grad = ctx.createLinearGradient(0, y, 0, y + height);
+  grad.addColorStop(0, "#101b26");
+  grad.addColorStop(0.35, "#425f78");
+  grad.addColorStop(1, "#0d161f");
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.3)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, width, height);
+}
+
+function drawHorizontalFlange(ctx, x, y, width, height) {
+  const grad = ctx.createLinearGradient(x, 0, x + width, 0);
+  grad.addColorStop(0, "#0d161f");
+  grad.addColorStop(0.35, "#425f78");
+  grad.addColorStop(1, "#0d161f");
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.3)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, width, height);
+}
+
+function drawPressureGauge(ctx, cx, cy, radius, needleAngle) {
+  // Small mounting stem
+  ctx.fillStyle = "#293e52";
+  ctx.fillRect(cx - 4, cy + radius - 2, 8, 12);
+
+  // Outer metallic bezel
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#2c4357";
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#5a7c96";
+  ctx.stroke();
+
+  // Inner dark teal face
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius - 4, 0, Math.PI * 2);
+  ctx.fillStyle = "#081c26";
+  ctx.fill();
+
+  // Dial ticks
+  ctx.strokeStyle = "rgba(108, 229, 240, 0.45)";
+  ctx.lineWidth = 1.2;
+  for (let a = -2.2; a <= 0.8; a += 0.6) {
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * (radius - 8), cy + Math.sin(a) * (radius - 8));
+    ctx.lineTo(cx + Math.cos(a) * (radius - 5), cy + Math.sin(a) * (radius - 5));
+    ctx.stroke();
+  }
+
+  // Needle
+  const liveAngle = needleAngle + Math.sin(gameState.elapsedTime * 1.4 + cx) * 0.06;
+  ctx.strokeStyle = PALETTE.amberGlow;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(liveAngle) * (radius - 6), cy + Math.sin(liveAngle) * (radius - 6));
+  ctx.stroke();
+
+  // Center pin
+  ctx.beginPath();
+  ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = "#83a9c4";
+  ctx.fill();
+}
+
+function drawValveWheel(ctx, cx, cy, radius) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Connecting stem
+  ctx.fillStyle = "#263a4d";
+  ctx.fillRect(-10, -4, 20, 8);
+
+  // Wheel rim
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "#3f657a";
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+
+  // Spokes
+  ctx.strokeStyle = "#2b4759";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * -radius, Math.sin(a) * -radius);
+    ctx.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 4, 0, Math.PI * 2);
+  ctx.fillStyle = "#6789a3";
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/* --- 7.3 Basic Hydroelectric Turbine Structure -------------------------- */
+
+function drawTurbineStructure(ctx) {
+  const cx = GAME_CONFIG.turbineCenterX;
+  const cy = GAME_CONFIG.turbineCenterY;
+
+  // Vertical drive shaft rising into upper generator housing
+  const shaftGrad = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
+  shaftGrad.addColorStop(0, "#0e1924");
+  shaftGrad.addColorStop(0.35, "#425e75");
+  shaftGrad.addColorStop(0.7, "#1e3040");
+  shaftGrad.addColorStop(1, "#0c151e");
+  ctx.fillStyle = shaftGrad;
+  ctx.fillRect(cx - 28, 46, 56, cy - 46);
+
+  // Upper generator collar
+  drawHorizontalFlange(ctx, cx - 54, 72, 108, 20);
+  drawHorizontalFlange(ctx, cx - 44, 152, 88, 16);
+
+  // Lower draft tube / discharge housing plunging down into water
+  const draftGrad = ctx.createLinearGradient(cx - 125, 0, cx + 125, 0);
+  draftGrad.addColorStop(0, "#0c1722");
+  draftGrad.addColorStop(0.25, "#22374a");
+  draftGrad.addColorStop(0.5, "#2f4a61");
+  draftGrad.addColorStop(0.75, "#192938");
+  draftGrad.addColorStop(1, "#0a131c");
+
+  ctx.fillStyle = draftGrad;
+  ctx.beginPath();
+  ctx.moveTo(cx - 110, cy + 75);
+  ctx.lineTo(cx + 110, cy + 75);
+  ctx.lineTo(cx + 148, GAME_CONFIG.logicalHeight);
+  ctx.lineTo(cx - 148, GAME_CONFIG.logicalHeight);
+  ctx.closePath();
+  ctx.fill();
+
+  // Draft tube flange collar above the waterline
+  drawHorizontalFlange(ctx, cx - 126, 456, 252, 18);
+
+  // Outer spiral scroll-case housing ring
+  const outerRadius = 172;
+  const housingGrad = ctx.createRadialGradient(
+    cx - 35,
+    cy - 35,
+    50,
+    cx,
+    cy,
+    outerRadius
+  );
+  housingGrad.addColorStop(0, "#2f485e");
+  housingGrad.addColorStop(0.72, "#1c2e3f");
+  housingGrad.addColorStop(1, "#0e1a24");
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerRadius, 0, Math.PI * 2);
+  ctx.fillStyle = housingGrad;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "#486782";
+  ctx.stroke();
+
+  // Outer stator bolt ring
+  const boltCount = 24;
+  ctx.fillStyle = "#6e92ad";
+  for (let i = 0; i < boltCount; i++) {
+    const angle = (i / boltCount) * Math.PI * 2;
+    const bx = cx + Math.cos(angle) * (outerRadius - 14);
+    const by = cy + Math.sin(angle) * (outerRadius - 14);
+    ctx.beginPath();
+    ctx.arc(bx, by, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Recessed hydro-chamber interior
+  const innerRadius = 132;
+  const chamberGrad = ctx.createRadialGradient(cx, cy, 20, cx, cy, innerRadius);
+  chamberGrad.addColorStop(0, "#124c5c");
+  chamberGrad.addColorStop(0.65, "#092633");
+  chamberGrad.addColorStop(1, "#05131c");
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerRadius, 0, Math.PI * 2);
+  ctx.fillStyle = chamberGrad;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#163040";
+  ctx.stroke();
+
+  // Subtle rotating turbine runner blades
+  drawTurbineBlades(ctx, cx, cy, innerRadius - 8, gameState.turbineAngle);
+
+  // Protective inner stator cross-ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerRadius - 2, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(45, 179, 196, 0.25)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Central turbine nose cone / hub
+  const hubGrad = ctx.createRadialGradient(cx - 10, cy - 10, 4, cx, cy, 38);
+  hubGrad.addColorStop(0, "#6c8ea8");
+  hubGrad.addColorStop(0.55, "#2b4257");
+  hubGrad.addColorStop(1, "#101b26");
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+  ctx.fillStyle = hubGrad;
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "#4d6d87";
+  ctx.stroke();
+
+  // Hub center cap & indicator ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+  ctx.fillStyle = "#132331";
+  ctx.fill();
+  ctx.strokeStyle = PALETTE.tealGlow;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawTurbineBlades(ctx, cx, cy, maxRadius, baseAngle) {
+  const bladeCount = 8;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(baseAngle);
+
+  for (let i = 0; i < bladeCount; i++) {
+    ctx.save();
+    ctx.rotate((i / bladeCount) * Math.PI * 2);
+
+    // Curved hydroelectric runner blade
+    const bladeGrad = ctx.createLinearGradient(28, -14, maxRadius, 18);
+    bladeGrad.addColorStop(0, "#243b4d");
+    bladeGrad.addColorStop(0.5, "#3e627a");
+    bladeGrad.addColorStop(1, "#162a38");
+
+    ctx.fillStyle = bladeGrad;
+    ctx.beginPath();
+    ctx.moveTo(28, -8);
+    ctx.quadraticCurveTo(maxRadius * 0.58, -22, maxRadius, -4);
+    ctx.lineTo(maxRadius - 4, 14);
+    ctx.quadraticCurveTo(maxRadius * 0.54, 4, 28, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle teal highlight along leading edge
+    ctx.strokeStyle = "rgba(108, 229, 240, 0.28)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/* --- 7.4 Metallic Platforms --------------------------------------------- */
+
+function drawMetallicPlatforms(ctx) {
+  // Rear steel maintenance catwalk spanning behind the draft tube
+  drawCatwalkBridge(ctx, 410, 474, 460, 18);
+
+  // Left metallic service deck
+  drawServiceDeck(ctx, 0, 492, 430, 32, true);
+
+  // Right metallic service deck
+  drawServiceDeck(ctx, 850, 492, 430, 32, false);
+}
+
+function drawCatwalkBridge(ctx, x, y, width, height) {
+  // Background safety handrail behind catwalk
+  ctx.strokeStyle = "rgba(95, 130, 156, 0.45)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 28);
+  ctx.lineTo(x + width, y - 28);
+  ctx.moveTo(x, y - 14);
+  ctx.lineTo(x + width, y - 14);
+  ctx.stroke();
+
+  for (let px = x + 20; px < x + width; px += 68) {
+    ctx.fillStyle = "#263a4d";
+    ctx.fillRect(px - 2, y - 28, 4, 28);
+  }
+
+  // Steel truss deck
+  const grad = ctx.createLinearGradient(0, y, 0, y + height);
+  grad.addColorStop(0, "#2c4257");
+  grad.addColorStop(1, "#121e29");
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, width, height);
+
+  ctx.fillStyle = "rgba(131, 169, 196, 0.28)";
+  ctx.fillRect(x, y, width, 2);
+}
+
+function drawServiceDeck(ctx, x, y, width, height, isLeft) {
+  // Support piers extending down into the water
+  const pierXs = isLeft ? [48, 220, 378] : [882, 1040, 1212];
+  for (let i = 0; i < pierXs.length; i++) {
+    const px = pierXs[i];
+    const pierGrad = ctx.createLinearGradient(px, 0, px + 22, 0);
+    pierGrad.addColorStop(0, "#0c151e");
+    pierGrad.addColorStop(0.4, "#24384a");
+    pierGrad.addColorStop(1, "#091119");
+    ctx.fillStyle = pierGrad;
+    ctx.fillRect(px, y + height, 22, GAME_CONFIG.logicalHeight - (y + height));
+  }
+
+  // Diagonal under-deck gusset struts
+  ctx.strokeStyle = "#1f3243";
+  ctx.lineWidth = 8;
+  const strutAnchorX = isLeft ? x + width - 38 : x + 38;
+  const strutBaseX = isLeft ? x + width - 115 : x + 115;
+  ctx.beginPath();
+  ctx.moveTo(strutAnchorX, y + height);
+  ctx.lineTo(strutBaseX, y + height + 58);
+  ctx.stroke();
+
+  // Safety handrail posts & rails
+  const railTopY = y - 34;
+  ctx.strokeStyle = "#3c5870";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, railTopY);
+  ctx.lineTo(x + width, railTopY);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#293f52";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 17);
+  ctx.lineTo(x + width, y - 17);
+  ctx.stroke();
+
+  const postStart = isLeft ? 28 : x + 12;
+  const postEnd = isLeft ? width - 12 : x + width - 28;
+  ctx.fillStyle = "#324b61";
+  for (let px = postStart; px <= postEnd; px += 80) {
+    ctx.fillRect(px - 2.5, railTopY, 5, 34);
+  }
+
+  // Main metallic deck beam
+  const deckGrad = ctx.createLinearGradient(0, y, 0, y + height);
+  deckGrad.addColorStop(0, "#3d5870");
+  deckGrad.addColorStop(0.2, "#293f52");
+  deckGrad.addColorStop(0.8, "#162431");
+  deckGrad.addColorStop(1, "#0b141c");
+  ctx.fillStyle = deckGrad;
+  ctx.fillRect(x, y, width, height);
+
+  // Top metallic tread plate highlight
+  ctx.fillStyle = "#6c8ea8";
+  ctx.fillRect(x, y, width, 3);
+
+  // Muted industrial hazard striping near inner pit edge
+  const trimX = isLeft ? x + width - 64 : x;
+  ctx.fillStyle = "rgba(226, 162, 59, 0.35)";
+  ctx.fillRect(trimX, y + 4, 64, 5);
+
+  // Rivets along deck girder
+  ctx.fillStyle = "rgba(131, 169, 196, 0.32)";
+  for (let rx = x + 18; rx < x + width - 12; rx += 32) {
+    ctx.beginPath();
+    ctx.arc(rx, y + height * 0.55, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* --- 7.5 Water / Dark Tailrace Sump Area -------------------------------- */
+
+function drawWaterArea(ctx) {
+  const w = GAME_CONFIG.logicalWidth;
+  const h = GAME_CONFIG.logicalHeight;
+  const waterY = GAME_CONFIG.waterLevelY;
+  const t = gameState.elapsedTime;
+
+  // Build animated wave path for the water surface
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(0, h);
+  ctx.lineTo(0, waterY);
+
+  const step = 24;
+  for (let x = 0; x <= w; x += step) {
+    const wave1 = Math.sin(x * 0.015 + t * 1.4) * 3.2;
+    const wave2 = Math.cos(x * 0.032 - t * 2.1) * 1.6;
+    ctx.lineTo(x, waterY + wave1 + wave2);
+  }
+  ctx.lineTo(w, h);
+  ctx.closePath();
+
+  // Deep translucent water gradient
+  const waterGrad = ctx.createLinearGradient(0, waterY, 0, h);
+  waterGrad.addColorStop(0, "rgba(14, 64, 84, 0.78)");
+  waterGrad.addColorStop(0.35, "rgba(8, 36, 52, 0.88)");
+  waterGrad.addColorStop(1, "rgba(3, 14, 23, 0.96)");
+  ctx.fillStyle = waterGrad;
+  ctx.fill();
+
+  // Clip underwater effects to the water body
+  ctx.clip();
+
+  // Subtle horizontal caustic shimmer bands
+  for (let i = 0; i < 4; i++) {
+    const bandY = waterY + 24 + i * 32;
+    const offset = Math.sin(t * 0.9 + i * 1.7) * 35;
+    const causticGrad = ctx.createLinearGradient(200 + offset, bandY, 1080 + offset, bandY);
+    causticGrad.addColorStop(0, "rgba(45, 179, 196, 0)");
+    causticGrad.addColorStop(0.5, "rgba(45, 179, 196, 0.08)");
+    causticGrad.addColorStop(1, "rgba(45, 179, 196, 0)");
+    ctx.fillStyle = causticGrad;
+    ctx.fillRect(0, bandY, w, 6);
+  }
+
+  // Rising underwater micro-bubbles
+  for (let i = 0; i < gameState.bubbles.length; i++) {
+    const b = gameState.bubbles[i];
+    const wobbleX = b.x + Math.sin(t * 2.2 + b.phase) * 3;
+    ctx.beginPath();
+    ctx.arc(wobbleX, b.y, b.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(108, 229, 240, ${b.alpha})`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // Crisp glowing water meniscus line on the surface
+  ctx.beginPath();
+  for (let x = 0; x <= w; x += step) {
+    const wave1 = Math.sin(x * 0.015 + t * 1.4) * 3.2;
+    const wave2 = Math.cos(x * 0.032 - t * 2.1) * 1.6;
+    const py = waterY + wave1 + wave2;
+    if (x === 0) {
+      ctx.moveTo(x, py);
+    } else {
+      ctx.lineTo(x, py);
+    }
+  }
+  ctx.strokeStyle = "rgba(92, 206, 222, 0.55)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+/* --- 7.6 Subtle Lighting ------------------------------------------------ */
+
+function drawSubtleLighting(ctx) {
+  const lampXs = [270, 640, 1010];
+
+  ctx.save();
+  ctx.globalCompositeOperation = "screen";
+
+  // Overhead volumetric spotlight cones
+  for (let i = 0; i < lampXs.length; i++) {
+    const lx = lampXs[i];
+    const coneGrad = ctx.createLinearGradient(lx, 60, lx, 590);
+    coneGrad.addColorStop(0, "rgba(108, 229, 240, 0.12)");
+    coneGrad.addColorStop(0.55, "rgba(45, 179, 196, 0.045)");
+    coneGrad.addColorStop(1, "rgba(45, 179, 196, 0)");
+
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(lx - 24, 60);
+    ctx.lineTo(lx + 24, 60);
+    ctx.lineTo(lx + 185, 590);
+    ctx.lineTo(lx - 185, 590);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Soft turbine core ambient glow
+  const cx = GAME_CONFIG.turbineCenterX;
+  const cy = GAME_CONFIG.turbineCenterY;
+  const coreGlow = ctx.createRadialGradient(cx, cy, 10, cx, cy, 240);
+  coreGlow.addColorStop(0, "rgba(45, 179, 196, 0.14)");
+  coreGlow.addColorStop(0.5, "rgba(20, 89, 107, 0.06)");
+  coreGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = coreGlow;
+  ctx.fillRect(cx - 240, cy - 240, 480, 480);
+
+  // Subtle amber warning pilot lights near platform edges
+  const pulse = 0.65 + Math.sin(gameState.elapsedTime * 2.0) * 0.25;
+  drawPointGlow(ctx, 418, 486, 26, `rgba(226, 162, 59, ${0.28 * pulse})`);
+  drawPointGlow(ctx, 862, 486, 26, `rgba(226, 162, 59, ${0.28 * pulse})`);
+
+  ctx.restore();
+}
+
+function drawPointGlow(ctx, x, y, radius, color) {
+  const grad = ctx.createRadialGradient(x, y, 1, x, y, radius);
+  grad.addColorStop(0, color);
+  grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/* --- 7.7 Atmospheric Background & Vignette ------------------------------ */
+
+function drawAtmosphere(ctx) {
+  const w = GAME_CONFIG.logicalWidth;
+  const h = GAME_CONFIG.logicalHeight;
+  const t = gameState.elapsedTime;
+
+  // Floating suspended mist/dust motes
+  for (let i = 0; i < gameState.motes.length; i++) {
+    const m = gameState.motes[i];
+    const mx = m.x + Math.sin(t * m.driftFreq + m.phase) * m.driftAmp;
+    ctx.beginPath();
+    ctx.arc(mx, m.y, m.radius, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(159, 234, 242, ${m.alpha})`;
+    ctx.fill();
+  }
+
+  // Soft depth haze near the waterline
+  const mistGrad = ctx.createLinearGradient(0, GAME_CONFIG.waterLevelY - 75, 0, GAME_CONFIG.waterLevelY + 20);
+  mistGrad.addColorStop(0, "rgba(12, 45, 62, 0)");
+  mistGrad.addColorStop(0.75, "rgba(22, 82, 102, 0.14)");
+  mistGrad.addColorStop(1, "rgba(12, 45, 62, 0)");
+  ctx.fillStyle = mistGrad;
+  ctx.fillRect(0, GAME_CONFIG.waterLevelY - 75, w, 95);
+
+  // Subtle industrial vignette framing the screen
+  const vignette = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.48,
+    w * 0.28,
+    w * 0.5,
+    h * 0.5,
+    w * 0.72
+  );
+  vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vignette.addColorStop(1, "rgba(2, 6, 11, 0.62)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, w, h);
+}
+
+/* ==========================================================================
+   8. Bootstrapping
+   ========================================================================== */
+
+window.addEventListener("DOMContentLoaded", initGame);
