@@ -1,15 +1,15 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 8
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 9
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
      1. Configuration & Color Palette
-     2. Viewport, Game State, Bobbin, Spool & Thread Data
+     2. Viewport, Game State, Bobbin, Spool, Thread & Tension Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8)
      6. Main Game Loop & Delta Time
-     7. Update Logic
+     7. Update Logic & Thread Tension System (Phase 9)
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
@@ -39,7 +39,25 @@ const GAME_CONFIG = {
   bobbinPointOrbitRadius: 46,
   bobbinPointHitRadius: 12,
   windingMaxBoundaryRadius: 112,
-  windingMinBoundaryRadius: 16
+  windingMinBoundaryRadius: 16,
+  // Phase 9 thread tension system configuration
+  tension: {
+    baseline: 38,
+    min: 0,
+    max: 100,
+    lowMax: 29,
+    highMin: 71,
+    smoothingRate: 7.5,
+    radialDeadzone: 14,
+    radialSensitivity: 0.72,
+    slackSensitivity: 0.85,
+    stretchDeadzone: 42,
+    stretchSensitivity: 0.55,
+    invalidPullPenaltyStep: 14,
+    invalidPullMaxPenalty: 36,
+    invalidPullRecoveryRate: 24,
+    invalidPullCooldown: 0.15
+  }
 };
 
 const PALETTE = {
@@ -95,7 +113,7 @@ const gameState = {
     spoolCapacity: 200,
     timerSeconds: 120,
     tensionPercent: 38,
-    tensionLabel: "NOMINAL",
+    tensionLabel: "NORMAL",
     fogVisibilityPercent: 92,
     fogLabel: "CLEAR",
     statusText: "READY TO WIND",
@@ -174,6 +192,17 @@ const gameState = {
     woundPoints: [], // Ordered sequence of wound bobbin point nodes
     hasAdvancedThisDrag: false,
     previewPoint: null // Clamped pointer position while actively winding
+  },
+  // Phase 9 thread tension state (synchronized with HUD)
+  tension: {
+    current: 38,
+    target: 38,
+    state: "NORMAL",
+    radialDeviation: 0,
+    dragStretch: 0,
+    pathLength: 0,
+    invalidPullPenalty: 0,
+    invalidPenaltyCooldown: 0
   }
 };
 
@@ -181,9 +210,12 @@ const hudElements = {
   level: null,
   objective: null,
   timer: null,
+  tensionTrack: null,
   tensionValue: null,
   tensionFill: null,
   tensionMarker: null,
+  lastRenderedTensionPercent: null,
+  lastRenderedTensionLabel: null,
   fogValue: null,
   fogFill: null,
   spoolValue: null,
@@ -455,6 +487,7 @@ function handleCanvasMouseDown(event) {
   if (!collision.hoveredPoint) {
     clearBobbinSelection();
   }
+  registerInvalidPullPenalty();
   setInteractionStatus("INVALID WINDING POSITION", "amber");
 }
 
@@ -768,6 +801,7 @@ function updateWinding(mouseX, mouseY) {
   const validation = validateWindingPosition(mouseX, mouseY);
   if (!validation.valid) {
     winding.previewPoint = null;
+    registerInvalidPullPenalty();
     setInteractionStatus("INVALID WINDING POSITION", "amber");
     return;
   }
@@ -1023,6 +1057,173 @@ function update(dt) {
   updateInteraction(dt);
   updateBobbinInteraction();
   updateThreadPath();
+  updateTension(dt);
+}
+
+/* --- 7.1 Phase 9: Thread Tension System --------------------------------- */
+
+function clampTension(value) {
+  const cfg = GAME_CONFIG.tension;
+  return Math.max(cfg.min, Math.min(cfg.max, value));
+}
+
+function classifyTensionState(percent) {
+  const cfg = GAME_CONFIG.tension;
+  if (percent <= cfg.lowMax) {
+    return "LOW";
+  }
+  if (percent >= cfg.highMin) {
+    return "HIGH";
+  }
+  return "NORMAL";
+}
+
+/**
+ * Applies a bounded, cooldown-gated temporary strain penalty when an
+ * invalid winding position or reverse-direction attempt is rejected.
+ */
+function registerInvalidPullPenalty() {
+  const cfg = GAME_CONFIG.tension;
+  const tension = gameState.tension;
+
+  if (tension.invalidPenaltyCooldown > 0) {
+    return;
+  }
+
+  tension.invalidPullPenalty = Math.min(
+    cfg.invalidPullMaxPenalty,
+    tension.invalidPullPenalty + cfg.invalidPullPenaltyStep
+  );
+  tension.invalidPenaltyCooldown = cfg.invalidPullCooldown;
+}
+
+/**
+ * Computes total spool-feeder + circular wound-arc + active drag-pull
+ * thread path length in logical pixels for diagnostics.
+ */
+function calculateThreadPathLength() {
+  const pts = gameState.thread.points;
+  const feederCount = Math.min(
+    gameState.thread.feederPointCount || pts.length,
+    pts.length
+  );
+
+  let length = 0;
+  for (let i = 1; i < feederCount; i++) {
+    length += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  }
+
+  const wound = gameState.winding.woundPoints;
+  const count = gameState.bobbinPoints.length;
+  const arcStepLength =
+    count > 0
+      ? GAME_CONFIG.bobbinPointOrbitRadius * ((Math.PI * 2) / count)
+      : 0;
+
+  for (let i = 1; i < wound.length; i++) {
+    const dir = getWindingDirection(wound[i - 1].index, wound[i].index);
+    if (dir) {
+      length += arcStepLength;
+    } else {
+      length += Math.hypot(wound[i].x - wound[i - 1].x, wound[i].y - wound[i - 1].y);
+    }
+  }
+
+  if (gameState.winding.isWinding && wound.length > 0) {
+    const tip = wound[wound.length - 1];
+    const pointer = gameState.winding.previewPoint || gameState.interaction;
+    const px = pointer.x !== undefined ? pointer.x : pointer.mouseX;
+    const py = pointer.y !== undefined ? pointer.y : pointer.mouseY;
+    length += Math.hypot(px - tip.x, py - tip.y);
+  }
+
+  return length;
+}
+
+/**
+ * Computes deterministic target tension (0-100) from radial orbit deviation,
+ * drag stretch from the current winding tip, and temporary invalid-pull strain.
+ */
+function calculateTargetTension() {
+  const cfg = GAME_CONFIG.tension;
+  const tension = gameState.tension;
+  const winding = gameState.winding;
+  const bobbin = gameState.bobbin;
+
+  tension.pathLength = Math.round(calculateThreadPathLength());
+
+  if (!winding.isWinding) {
+    tension.radialDeviation = 0;
+    tension.dragStretch = 0;
+    tension.target = clampTension(cfg.baseline + tension.invalidPullPenalty);
+    return tension.target;
+  }
+
+  const pointerX = winding.previewPoint
+    ? winding.previewPoint.x
+    : gameState.interaction.mouseX;
+  const pointerY = winding.previewPoint
+    ? winding.previewPoint.y
+    : gameState.interaction.mouseY;
+
+  const distFromCenter = Math.hypot(pointerX - bobbin.x, pointerY - bobbin.y);
+  const radialOffset = distFromCenter - GAME_CONFIG.bobbinPointOrbitRadius;
+  tension.radialDeviation = Math.abs(radialOffset);
+
+  const wound = winding.woundPoints;
+  const tip = wound.length > 0 ? wound[wound.length - 1] : null;
+  tension.dragStretch = tip ? Math.hypot(pointerX - tip.x, pointerY - tip.y) : 0;
+
+  let radialEffect = 0;
+  if (radialOffset > cfg.radialDeadzone) {
+    radialEffect = (radialOffset - cfg.radialDeadzone) * cfg.radialSensitivity;
+  } else if (radialOffset < -cfg.radialDeadzone) {
+    radialEffect = -((-radialOffset - cfg.radialDeadzone) * cfg.slackSensitivity);
+  }
+
+  const stretchExcess = Math.max(0, tension.dragStretch - cfg.stretchDeadzone);
+  const stretchEffect = stretchExcess * cfg.stretchSensitivity;
+
+  tension.target = clampTension(
+    cfg.baseline + radialEffect + stretchEffect + tension.invalidPullPenalty
+  );
+  return tension.target;
+}
+
+/**
+ * Smoothly updates tension over time using dt, recovers temporary invalid-pull
+ * strain, classifies LOW / NORMAL / HIGH, and syncs the tension HUD.
+ */
+function updateTension(dt) {
+  const cfg = GAME_CONFIG.tension;
+  const tension = gameState.tension;
+
+  if (tension.invalidPenaltyCooldown > 0) {
+    tension.invalidPenaltyCooldown = Math.max(0, tension.invalidPenaltyCooldown - dt);
+  }
+
+  if (tension.invalidPullPenalty > 0) {
+    tension.invalidPullPenalty = Math.max(
+      0,
+      tension.invalidPullPenalty - cfg.invalidPullRecoveryRate * dt
+    );
+  }
+
+  calculateTargetTension();
+
+  const blend = 1 - Math.exp(-cfg.smoothingRate * dt);
+  tension.current = clampTension(
+    tension.current + (tension.target - tension.current) * blend
+  );
+
+  const displayPercent = Math.round(tension.current);
+  const nextState = classifyTensionState(displayPercent);
+
+  tension.state = nextState;
+  gameState.hud.tensionPercent = displayPercent;
+  gameState.hud.tensionLabel = nextState;
+
+  updateTensionHud();
 }
 
 /**
@@ -3076,6 +3277,7 @@ function initHud() {
   hudElements.level = document.getElementById("hudLevel");
   hudElements.objective = document.getElementById("hudObjective");
   hudElements.timer = document.getElementById("hudTimer");
+  hudElements.tensionTrack = document.getElementById("hudTensionTrack");
   hudElements.tensionValue = document.getElementById("hudTensionValue");
   hudElements.tensionFill = document.getElementById("hudTensionFill");
   hudElements.tensionMarker = document.getElementById("hudTensionMarker");
@@ -3087,6 +3289,38 @@ function initHud() {
   hudElements.statusLed = document.getElementById("hudStatusLed");
 
   syncHudDisplay();
+}
+
+/**
+ * Updates the tension HUD readout, bar width, marker position, and
+ * aria-valuenow only when the displayed percentage or state changes.
+ */
+function updateTensionHud() {
+  const percent = Math.max(0, Math.min(100, Math.round(gameState.hud.tensionPercent)));
+  const label = gameState.hud.tensionLabel;
+
+  if (
+    hudElements.lastRenderedTensionPercent === percent &&
+    hudElements.lastRenderedTensionLabel === label
+  ) {
+    return;
+  }
+
+  hudElements.lastRenderedTensionPercent = percent;
+  hudElements.lastRenderedTensionLabel = label;
+
+  if (hudElements.tensionValue) {
+    hudElements.tensionValue.textContent = `${percent}% · ${label}`;
+  }
+  if (hudElements.tensionFill) {
+    hudElements.tensionFill.style.width = `${percent}%`;
+  }
+  if (hudElements.tensionMarker) {
+    hudElements.tensionMarker.style.left = `${percent}%`;
+  }
+  if (hudElements.tensionTrack) {
+    hudElements.tensionTrack.setAttribute("aria-valuenow", String(percent));
+  }
 }
 
 /**
@@ -3131,16 +3365,9 @@ function syncHudDisplay() {
     hudElements.timer.textContent = formatTimer(hud.timerSeconds);
   }
 
-  const tensionPct = Math.max(0, Math.min(100, hud.tensionPercent));
-  if (hudElements.tensionValue) {
-    hudElements.tensionValue.textContent = `${tensionPct}% · ${hud.tensionLabel}`;
-  }
-  if (hudElements.tensionFill) {
-    hudElements.tensionFill.style.width = `${tensionPct}%`;
-  }
-  if (hudElements.tensionMarker) {
-    hudElements.tensionMarker.style.left = `${tensionPct}%`;
-  }
+  hudElements.lastRenderedTensionPercent = null;
+  hudElements.lastRenderedTensionLabel = null;
+  updateTensionHud();
 
   const fogPct = Math.max(0, Math.min(100, hud.fogVisibilityPercent));
   if (hudElements.fogValue) {
