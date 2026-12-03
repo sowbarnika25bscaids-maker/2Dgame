@@ -66,6 +66,7 @@ const GAME_CONFIG = {
   bobbinPointHitRadius: 12,
   windingMaxBoundaryRadius: 112,
   windingMinBoundaryRadius: 16,
+  threadPreviewSmoothingRate: 24,
   levels: [
     {
       id: "level-01",
@@ -393,7 +394,8 @@ const gameState = {
     currentPointIndex: null,
     woundPoints: [], // Ordered sequence of wound bobbin point nodes
     hasAdvancedThisDrag: false,
-    previewPoint: null // Clamped pointer position while actively winding
+    previewPoint: null, // Clamped pointer position used by gameplay
+    visualPreviewPoint: null // Smoothed display-only endpoint for the live thread
   },
   // Phase 16 active objective progress and transient sequence feedback
   objective: {
@@ -1153,6 +1155,7 @@ function startWinding(startPoint) {
   }
 
   const winding = gameState.winding;
+  winding.visualPreviewPoint = null;
 
   if (winding.woundPoints.length === 0) {
     if (getIncorrectObjectivePoint([startPoint])) {
@@ -1198,6 +1201,7 @@ function startWinding(startPoint) {
       winding.direction = null;
       winding.hasAdvancedThisDrag = false;
       winding.previewPoint = null;
+      winding.visualPreviewPoint = null;
       return "spool-empty";
     }
     if (gameState.levelProgression.transitionPending) {
@@ -1205,6 +1209,7 @@ function startWinding(startPoint) {
       winding.direction = null;
       winding.hasAdvancedThisDrag = false;
       winding.previewPoint = null;
+      winding.visualPreviewPoint = null;
       setInteractionStatus("LEVEL COMPLETE", "teal");
       return "level-complete";
     }
@@ -1213,6 +1218,7 @@ function startWinding(startPoint) {
   winding.isWinding = true;
   winding.hasAdvancedThisDrag = false;
   winding.previewPoint = { x: startPoint.x, y: startPoint.y };
+  winding.visualPreviewPoint = { x: startPoint.x, y: startPoint.y };
 
   selectBobbinPoint(startPoint);
   updateThreadPath();
@@ -1232,6 +1238,7 @@ function updateWinding(mouseX, mouseY) {
   const validation = validateWindingPosition(mouseX, mouseY);
   if (!validation.valid) {
     winding.previewPoint = null;
+    winding.visualPreviewPoint = null;
     registerInvalidPullPenalty();
     setInteractionStatus("INVALID WINDING POSITION", "amber");
     return;
@@ -1240,6 +1247,7 @@ function updateWinding(mouseX, mouseY) {
   const incorrectPoint = getIncorrectObjectivePoint(validation.nextPoints);
   if (incorrectPoint) {
     winding.previewPoint = null;
+    winding.visualPreviewPoint = null;
     rejectIncorrectObjectivePoint(incorrectPoint);
     return;
   }
@@ -1281,6 +1289,7 @@ function updateWinding(mouseX, mouseY) {
 function stopWinding() {
   const winding = gameState.winding;
   if (!winding.isWinding) {
+    winding.visualPreviewPoint = null;
     return;
   }
 
@@ -1291,6 +1300,7 @@ function stopWinding() {
   const advanced = winding.hasAdvancedThisDrag;
   winding.isWinding = false;
   winding.previewPoint = null;
+  winding.visualPreviewPoint = null;
   winding.direction = null;
   winding.hasAdvancedThisDrag = false;
 
@@ -1319,6 +1329,36 @@ function stopWinding() {
   } else {
     applyIdleInteractionStatus();
   }
+}
+
+/**
+ * Smooths only the rendered winding preview toward the latest validated pointer.
+ * @param {number} dt
+ */
+function updateWindingPreviewVisual(dt) {
+  const winding = gameState.winding;
+  if (!winding.isWinding || !winding.previewPoint) {
+    winding.visualPreviewPoint = null;
+    return;
+  }
+
+  if (!winding.visualPreviewPoint) {
+    winding.visualPreviewPoint = {
+      x: winding.previewPoint.x,
+      y: winding.previewPoint.y
+    };
+    return;
+  }
+
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const blend = 1 - Math.exp(-GAME_CONFIG.threadPreviewSmoothingRate * dt);
+  winding.visualPreviewPoint.x +=
+    (winding.previewPoint.x - winding.visualPreviewPoint.x) * blend;
+  winding.visualPreviewPoint.y +=
+    (winding.previewPoint.y - winding.visualPreviewPoint.y) * blend;
 }
 
 /**
@@ -1927,6 +1967,7 @@ function update(dt) {
   updateInteraction(dt);
   updateBobbinInteraction();
   updateTension(dt);
+  updateWindingPreviewVisual(dt);
   updateThreadDynamicVisuals(dt);
   updateThreadPath();
   updateObjective(dt);
@@ -2013,6 +2054,7 @@ function triggerFailure(reason) {
   winding.isWinding = false;
   winding.direction = null;
   winding.previewPoint = null;
+  winding.visualPreviewPoint = null;
   winding.hasAdvancedThisDrag = false;
 
   const interaction = gameState.interaction;
@@ -2111,6 +2153,7 @@ function initializeNextLevel(levelIndex) {
   winding.woundPoints = [];
   winding.hasAdvancedThisDrag = false;
   winding.previewPoint = null;
+  winding.visualPreviewPoint = null;
 
   const interaction = gameState.interaction;
   interaction.isInside = false;
@@ -4713,9 +4756,14 @@ function drawWoundThread(ctx) {
   }
 
   // Draw active trailing thread guide from current bobbin point to mouse during drag
-  if (winding.isWinding && winding.previewPoint && wound.length > 0) {
+  if (
+    winding.isWinding &&
+    winding.previewPoint &&
+    winding.visualPreviewPoint &&
+    wound.length > 0
+  ) {
     const tip = wound[wound.length - 1];
-    const preview = winding.previewPoint;
+    const preview = winding.visualPreviewPoint;
     const tone = thread.visual.tensionTone;
     const midX = (tip.x + preview.x) * 0.5;
     const midY = (tip.y + preview.y) * 0.5;
