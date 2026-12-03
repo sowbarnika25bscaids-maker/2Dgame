@@ -1,15 +1,15 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 10
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 11
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
      1. Configuration & Color Palette
-     2. Viewport, Game State, Bobbin, Spool, Thread & Tension Data
+     2. Viewport, Game State, Turbine, Bobbin, Spool, Thread & Tension Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
-     7. Update Logic & Thread Tension System (Phase 9)
+     7. Update Logic, Turbine Rotation & Thread Tension System (Phases 9, 11)
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
@@ -29,7 +29,13 @@ const GAME_CONFIG = {
   waterLevelY: 568,
   turbineCenterX: 640,
   turbineCenterY: 318,
-  turbineIdleSpeed: 0.28, // Gentle ambient rotation (radians/sec)
+  // Phase 11 turbine rotation settings
+  turbine: {
+    centerX: 640,
+    centerY: 318,
+    baseRotationSpeed: 0.45, // Steady clockwise baseline rotation (radians/sec)
+    direction: 1 // 1 = clockwise, -1 = counterclockwise
+  },
   moteCount: 34,
   bubbleCount: 18,
   clickPulseDuration: 0.45, // Short-lived click pulse duration (seconds)
@@ -106,7 +112,15 @@ const gameState = {
   isRunning: false,
   lastTimestamp: 0,
   elapsedTime: 0,
-  turbineAngle: 0,
+  // Phase 11 turbine rotation state
+  turbine: {
+    x: 640,
+    y: 318,
+    rotationAngle: 0,
+    rotationSpeed: 0.45,
+    isRotating: true,
+    rotationDirection: 1 // 1 = clockwise, -1 = counterclockwise
+  },
   motes: [],
   bubbles: [],
   // Phase 2 placeholder HUD values (driven by gameplay in future phases)
@@ -1142,9 +1156,7 @@ function gameLoop(timestamp) {
 function update(dt) {
   gameState.elapsedTime += dt;
 
-  // Gentle idle turbine rotation
-  gameState.turbineAngle =
-    (gameState.turbineAngle + GAME_CONFIG.turbineIdleSpeed * dt) % (Math.PI * 2);
+  updateTurbineRotation(dt);
 
   // Update floating air motes
   for (let i = 0; i < gameState.motes.length; i++) {
@@ -1170,6 +1182,34 @@ function update(dt) {
   updateBobbinInteraction();
   updateThreadPath();
   updateTension(dt);
+}
+
+/* --- 7.0 Phase 11: Turbine Rotation ------------------------------------- */
+
+/**
+ * Advances turbine rotation smoothly using frame delta time, normalizing
+ * the angle to [0, 2*PI) and guarding against invalid numeric values.
+ * @param {number} dt
+ */
+function updateTurbineRotation(dt) {
+  const turbine = gameState.turbine;
+  if (!turbine.isRotating || !Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const speed = Number.isFinite(turbine.rotationSpeed)
+    ? Math.max(0, turbine.rotationSpeed)
+    : GAME_CONFIG.turbine.baseRotationSpeed;
+  const dir = turbine.rotationDirection >= 0 ? 1 : -1;
+  const twoPi = Math.PI * 2;
+
+  const nextAngle = turbine.rotationAngle + speed * dir * dt;
+  if (!Number.isFinite(nextAngle)) {
+    turbine.rotationAngle = 0;
+    return;
+  }
+
+  turbine.rotationAngle = ((nextAngle % twoPi) + twoPi) % twoPi;
 }
 
 /* --- 7.1 Phase 9: Thread Tension System --------------------------------- */
@@ -1926,10 +1966,12 @@ function drawHorizontalAnchorArm(ctx, x1, y, x2, height) {
  * rotating steel blades, and central rotor hub.
  */
 function drawTurbine(ctx) {
-  const cx = GAME_CONFIG.turbineCenterX;
-  const cy = GAME_CONFIG.turbineCenterY;
+  const turbine = gameState.turbine;
+  const cx = turbine.x;
+  const cy = turbine.y;
+  const rotationAngle = turbine.rotationAngle;
 
-  // Vertical rotating shaft and bearing pedestal
+  // Vertical drive shaft and bearing pedestal (stationary housing view)
   drawTurbineShaft(ctx);
 
   // Lower draft tube / discharge housing plunging down into water
@@ -2026,8 +2068,8 @@ function drawTurbine(ctx) {
   // Fixed stator guide vanes lining the outer perimeter of the chamber
   drawStatorGuideVanes(ctx, cx, cy, innerRadius - 2);
 
-  // Circular arrangement of metallic turbine runner blades
-  drawTurbineBlades(ctx, cx, cy, innerRadius - 14, gameState.turbineAngle);
+  // Circular arrangement of rotating metallic turbine runner blades
+  drawTurbineBlades(ctx, cx, cy, innerRadius - 14, rotationAngle);
 
   // Protective inner runner shroud ring
   ctx.beginPath();
@@ -2036,8 +2078,8 @@ function drawTurbine(ctx) {
   ctx.lineWidth = 1.8;
   ctx.stroke();
 
-  // Central rotor hub & shaft coupling cap
-  drawTurbineHub(ctx, cx, cy);
+  // Central rotor hub & shaft coupling cap rotating with the blades
+  drawTurbineHub(ctx, cx, cy, rotationAngle);
 }
 
 /**
@@ -2088,8 +2130,8 @@ function drawStatorGuideVanes(ctx, cx, cy, radius) {
   ctx.restore();
 }
 
-function drawTurbineHub(ctx, cx, cy) {
-  // Outer machined rotor hub
+function drawTurbineHub(ctx, cx, cy, rotationAngle) {
+  // Outer machined rotor hub (static directional lighting)
   const hubGrad = ctx.createRadialGradient(cx - 12, cy - 12, 4, cx, cy, 42);
   hubGrad.addColorStop(0, "#7ea3be");
   hubGrad.addColorStop(0.5, "#2f495f");
@@ -2103,28 +2145,45 @@ function drawTurbineHub(ctx, cx, cy) {
   ctx.strokeStyle = "#567996";
   ctx.stroke();
 
-  // Hub coupling bolts (8 evenly spaced)
+  // Rotating hub coupling bolts & keyed cap splines locked to the blades
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rotationAngle);
+
   ctx.fillStyle = "#98bdd6";
   for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2 + gameState.turbineAngle;
+    const a = (i / 8) * Math.PI * 2;
     ctx.beginPath();
-    ctx.arc(cx + Math.cos(a) * 29, cy + Math.sin(a) * 29, 2.2, 0, Math.PI * 2);
+    ctx.arc(Math.cos(a) * 29, Math.sin(a) * 29, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
   // Center shaft lock-cap & cyan telemetry ring
   ctx.beginPath();
-  ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+  ctx.arc(0, 0, 16, 0, Math.PI * 2);
   ctx.fillStyle = "#11212e";
   ctx.fill();
   ctx.strokeStyle = PALETTE.tealGlow;
   ctx.lineWidth = 2.2;
   ctx.stroke();
 
+  // Rotating machined keyway splines connecting lock-cap to hub
+  ctx.strokeStyle = "rgba(108, 229, 240, 0.48)";
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 7, Math.sin(a) * 7);
+    ctx.lineTo(Math.cos(a) * 14, Math.sin(a) * 14);
+    ctx.stroke();
+  }
+
   ctx.beginPath();
-  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.arc(0, 0, 6, 0, Math.PI * 2);
   ctx.fillStyle = PALETTE.tealBright;
   ctx.fill();
+
+  ctx.restore();
 }
 
 /**
