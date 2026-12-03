@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 7
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 8
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -7,7 +7,7 @@
      2. Viewport, Game State, Bobbin, Spool & Thread Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
-     5. Player Interaction, Mouse Tracking & Bobbin Collision (Phase 3 & 6)
+     5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8)
      6. Main Game Loop & Delta Time
      7. Update Logic
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
@@ -37,7 +37,9 @@ const GAME_CONFIG = {
   statusHoldDuration: 1.25, // Hold transient status messages briefly before returning
   bobbinPointCount: 8,
   bobbinPointOrbitRadius: 46,
-  bobbinPointHitRadius: 12
+  bobbinPointHitRadius: 12,
+  windingMaxBoundaryRadius: 112,
+  windingMinBoundaryRadius: 16
 };
 
 const PALETTE = {
@@ -96,7 +98,7 @@ const gameState = {
     tensionLabel: "NOMINAL",
     fogVisibilityPercent: 92,
     fogLabel: "CLEAR",
-    statusText: "READY",
+    statusText: "READY TO WIND",
     statusLed: "teal"
   },
   // Phase 3 mouse and interaction state
@@ -162,6 +164,16 @@ const gameState = {
     isConnected: false,
     isVisible: true,
     targetPointId: "bobbin-pt-8"
+  },
+  // Phase 8 player thread-winding state
+  winding: {
+    isWinding: false,
+    direction: null, // "clockwise" | "counterclockwise" | null (locked during active drag)
+    lastDirection: null,
+    currentPointIndex: null,
+    woundPoints: [], // Ordered sequence of wound bobbin point nodes
+    hasAdvancedThisDrag: false,
+    previewPoint: null // Clamped pointer position while actively winding
   }
 };
 
@@ -385,7 +397,9 @@ function handleCanvasMouseMove(event) {
 
   if (!inside) {
     updateBobbinInteraction();
-    if (!interaction.isMouseDown && interaction.statusHoldTimer <= 0) {
+    if (gameState.winding.isWinding) {
+      updateWinding(pos.x, pos.y);
+    } else if (!interaction.isMouseDown && interaction.statusHoldTimer <= 0) {
       applyIdleInteractionStatus();
     }
     return;
@@ -394,6 +408,11 @@ function handleCanvasMouseMove(event) {
   interaction.mouseX = pos.x;
   interaction.mouseY = pos.y;
   updateBobbinInteraction();
+
+  if (gameState.winding.isWinding) {
+    updateWinding(pos.x, pos.y);
+    return;
+  }
 
   // Update status gently when entering or moving (without spamming every move)
   if (interaction.statusHoldTimer <= 0 && !interaction.isMouseDown) {
@@ -422,19 +441,21 @@ function handleCanvasMouseDown(event) {
   interaction.lastClickY = pos.y;
   interaction.lastClickTime = gameState.elapsedTime;
   interaction.clickCount += 1;
-  interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
 
   updateCanvasCursorVisibility(true);
   spawnClickPulse(pos.x, pos.y);
 
   const collision = updateBobbinInteraction();
-  if (collision.hoveredPoint) {
-    selectBobbinPoint(collision.hoveredPoint);
-    setInteractionStatus("BOBBIN POINT SELECTED", "teal");
-  } else {
-    clearBobbinSelection();
-    setInteractionStatus("NO VALID TARGET", "amber");
+  if (collision.hoveredPoint && startWinding(collision.hoveredPoint)) {
+    interaction.statusHoldTimer = 0;
+    return;
   }
+
+  interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
+  if (!collision.hoveredPoint) {
+    clearBobbinSelection();
+  }
+  setInteractionStatus("INVALID WINDING POSITION", "amber");
 }
 
 function handleCanvasMouseUp(event) {
@@ -448,6 +469,11 @@ function handleCanvasMouseUp(event) {
   }
 
   interaction.isMouseDown = false;
+  if (gameState.winding.isWinding) {
+    stopWinding();
+    return;
+  }
+
   if (interaction.statusHoldTimer <= 0) {
     applyIdleInteractionStatus();
   }
@@ -455,11 +481,16 @@ function handleCanvasMouseUp(event) {
 
 function handleWindowMouseUp() {
   const interaction = gameState.interaction;
-  if (!interaction.isMouseDown) {
+  if (!interaction.isMouseDown && !gameState.winding.isWinding) {
     return;
   }
 
   interaction.isMouseDown = false;
+  if (gameState.winding.isWinding) {
+    stopWinding();
+    return;
+  }
+
   if (interaction.statusHoldTimer <= 0) {
     applyIdleInteractionStatus();
   }
@@ -472,6 +503,11 @@ function handleCanvasMouseLeave() {
   updateCanvasCursorVisibility(false);
   updateBobbinInteraction();
 
+  if (gameState.winding.isWinding) {
+    stopWinding();
+    return;
+  }
+
   if (interaction.statusHoldTimer <= 0) {
     applyIdleInteractionStatus();
   }
@@ -480,19 +516,19 @@ function handleCanvasMouseLeave() {
 function applyIdleInteractionStatus() {
   const interaction = gameState.interaction;
   if (!interaction.isInside) {
-    interaction.state = "READY";
-    setInteractionStatus("READY", "teal");
+    interaction.state = "READY_TO_WIND";
+    setInteractionStatus("READY TO WIND", "teal");
     return;
   }
 
   if (gameState.bobbinCollision.hoveredPointId) {
     interaction.state = "POINT_DETECTED";
-    setInteractionStatus("INTERACTION POINT DETECTED", "teal");
+    setInteractionStatus("READY TO WIND", "teal");
     return;
   }
 
-  interaction.state = "MOUSE_DETECTED";
-  setInteractionStatus("MOUSE DETECTED", "teal");
+  interaction.state = "READY_TO_WIND";
+  setInteractionStatus("READY TO WIND", "teal");
 }
 
 function updateCanvasCursorVisibility(isCustomCursorVisible) {
@@ -674,6 +710,253 @@ function clearBobbinSelection() {
   gameState.bobbinCollision.selectedPointId = null;
 }
 
+/* --- 5.2 Player Thread-Winding Controls (Phase 8) ----------------------- */
+
+/**
+ * Starts an active mouse-controlled winding action from a valid bobbin point.
+ * Returns true if winding started, or false if the starting point is invalid.
+ */
+function startWinding(startPoint) {
+  if (!startPoint || !startPoint.active) {
+    return false;
+  }
+
+  const winding = gameState.winding;
+
+  if (winding.woundPoints.length === 0) {
+    // First winding action: anchor feeder thread at this valid bobbin point
+    gameState.thread.targetPointId = startPoint.id;
+    winding.woundPoints.push({
+      x: startPoint.x,
+      y: startPoint.y,
+      pointId: startPoint.id,
+      index: startPoint.index
+    });
+    winding.currentPointIndex = startPoint.index;
+  } else if (startPoint.index === winding.currentPointIndex) {
+    // Resuming cleanly from the current wound thread end point
+    winding.currentPointIndex = startPoint.index;
+  } else {
+    // Allow starting directly from an adjacent point without jumping across bobbin
+    const stepDir = getWindingDirection(winding.currentPointIndex, startPoint.index);
+    if (!stepDir) {
+      return false;
+    }
+    addThreadPathPoint(startPoint);
+    winding.direction = stepDir;
+  }
+
+  winding.isWinding = true;
+  winding.hasAdvancedThisDrag = false;
+  winding.previewPoint = { x: startPoint.x, y: startPoint.y };
+
+  selectBobbinPoint(startPoint);
+  updateThreadPath();
+  setInteractionStatus("WINDING IN PROGRESS", "teal");
+  return true;
+}
+
+/**
+ * Updates active mouse-controlled winding as the player drags around the bobbin.
+ */
+function updateWinding(mouseX, mouseY) {
+  const winding = gameState.winding;
+  if (!winding.isWinding) {
+    return;
+  }
+
+  const validation = validateWindingPosition(mouseX, mouseY);
+  if (!validation.valid) {
+    winding.previewPoint = null;
+    setInteractionStatus("INVALID WINDING POSITION", "amber");
+    return;
+  }
+
+  winding.previewPoint = { x: mouseX, y: mouseY };
+
+  if (validation.isNewPoint && validation.nextPoints.length > 0) {
+    if (winding.direction === null && validation.direction) {
+      winding.direction = validation.direction;
+    }
+
+    for (let i = 0; i < validation.nextPoints.length; i++) {
+      addThreadPathPoint(validation.nextPoints[i]);
+    }
+  }
+
+  setInteractionStatus("WINDING IN PROGRESS", "teal");
+  updateThreadPath();
+}
+
+/**
+ * Completes the current winding action on mouse release or canvas exit,
+ * preserving all completed wound thread sections.
+ */
+function stopWinding() {
+  const winding = gameState.winding;
+  if (!winding.isWinding) {
+    return;
+  }
+
+  if (winding.direction) {
+    winding.lastDirection = winding.direction;
+  }
+
+  const advanced = winding.hasAdvancedThisDrag;
+  winding.isWinding = false;
+  winding.previewPoint = null;
+  winding.direction = null;
+  winding.hasAdvancedThisDrag = false;
+
+  updateThreadPath();
+
+  if (advanced) {
+    gameState.interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
+    setInteractionStatus("THREAD CONNECTED", "teal");
+  } else {
+    applyIdleInteractionStatus();
+  }
+}
+
+/**
+ * Appends a validated bobbin point to the continuous wound thread path.
+ */
+function addThreadPathPoint(point) {
+  const winding = gameState.winding;
+  winding.woundPoints.push({
+    x: point.x,
+    y: point.y,
+    pointId: point.id,
+    index: point.index
+  });
+  winding.currentPointIndex = point.index;
+  winding.hasAdvancedThisDrag = true;
+  selectBobbinPoint(point);
+  updateThreadPath();
+}
+
+/**
+ * Determines whether a transition between two adjacent bobbin point indices
+ * is clockwise, counterclockwise, or non-adjacent (null).
+ */
+function getWindingDirection(fromIndex, toIndex) {
+  const count = gameState.bobbinPoints.length;
+  if (count === 0 || fromIndex === null || toIndex === null || fromIndex === toIndex) {
+    return null;
+  }
+
+  const cwSteps = (toIndex - fromIndex + count) % count;
+  if (cwSteps === 1) {
+    return "clockwise";
+  }
+
+  const ccwSteps = (fromIndex - toIndex + count) % count;
+  if (ccwSteps === 1) {
+    return "counterclockwise";
+  }
+
+  return null;
+}
+
+/**
+ * Validates whether the mouse position is inside the safe winding corridor
+ * around the bobbin and whether any hovered point advances cleanly without
+ * jumping randomly or reversing the locked direction.
+ */
+function validateWindingPosition(mouseX, mouseY) {
+  if (!isInsideGameplayArea(mouseX, mouseY)) {
+    return { valid: false, reason: "OUT_OF_BOUNDS", isNewPoint: false, nextPoints: [] };
+  }
+
+  const bobbin = gameState.bobbin;
+  const distFromCenter = Math.sqrt(
+    (mouseX - bobbin.x) ** 2 +
+    (mouseY - bobbin.y) ** 2
+  );
+
+  if (
+    distFromCenter < GAME_CONFIG.windingMinBoundaryRadius ||
+    distFromCenter > GAME_CONFIG.windingMaxBoundaryRadius
+  ) {
+    return { valid: false, reason: "OUT_OF_RANGE", isNewPoint: false, nextPoints: [] };
+  }
+
+  const collision = detectBobbinCollision(mouseX, mouseY);
+  const candidate = collision.hoveredPoint;
+  if (!candidate) {
+    return {
+      valid: true,
+      isNewPoint: false,
+      nextPoints: [],
+      direction: gameState.winding.direction
+    };
+  }
+
+  const winding = gameState.winding;
+  const count = gameState.bobbinPoints.length;
+  const current = winding.currentPointIndex;
+
+  if (candidate.index === current) {
+    return {
+      valid: true,
+      isNewPoint: false,
+      nextPoints: [],
+      direction: winding.direction
+    };
+  }
+
+  const cwSteps = (candidate.index - current + count) % count;
+  const ccwSteps = (current - candidate.index + count) % count;
+
+  // Before direction is locked, require a clean 1-step CW or CCW advance
+  if (winding.direction === null) {
+    const dir = getWindingDirection(current, candidate.index);
+    if (!dir) {
+      return { valid: false, reason: "NON_ADJACENT_JUMP", isNewPoint: false, nextPoints: [] };
+    }
+    return { valid: true, isNewPoint: true, nextPoints: [candidate], direction: dir };
+  }
+
+  // Once direction is locked, allow 1-step advance (or 2-step interpolation on rapid sweep)
+  if (winding.direction === "clockwise") {
+    if (cwSteps === 1) {
+      return { valid: true, isNewPoint: true, nextPoints: [candidate], direction: "clockwise" };
+    }
+    if (cwSteps === 2) {
+      const midPoint = gameState.bobbinPoints[(current + 1) % count];
+      if (midPoint && midPoint.active) {
+        return {
+          valid: true,
+          isNewPoint: true,
+          nextPoints: [midPoint, candidate],
+          direction: "clockwise"
+        };
+      }
+    }
+    return { valid: false, reason: "INVALID_DIRECTION_OR_JUMP", isNewPoint: false, nextPoints: [] };
+  }
+
+  if (winding.direction === "counterclockwise") {
+    if (ccwSteps === 1) {
+      return { valid: true, isNewPoint: true, nextPoints: [candidate], direction: "counterclockwise" };
+    }
+    if (ccwSteps === 2) {
+      const midPoint = gameState.bobbinPoints[(current - 1 + count) % count];
+      if (midPoint && midPoint.active) {
+        return {
+          valid: true,
+          isNewPoint: true,
+          nextPoints: [midPoint, candidate],
+          direction: "counterclockwise"
+        };
+      }
+    }
+    return { valid: false, reason: "INVALID_DIRECTION_OR_JUMP", isNewPoint: false, nextPoints: [] };
+  }
+
+  return { valid: false, reason: "INVALID_STATE", isNewPoint: false, nextPoints: [] };
+}
+
 /* ==========================================================================
    6. Main Game Loop & Delta Time
    ========================================================================== */
@@ -792,6 +1075,7 @@ function render() {
   drawBobbin(ctx);
   drawBobbinInteractionPoints(ctx);
   drawThread(ctx);
+  drawWoundThread(ctx);
   drawIndustrialPipes(ctx, "foreground");
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
@@ -2331,7 +2615,50 @@ function updateThreadPath() {
     });
   }
 
+  thread.feederPointCount = pathPoints.length;
+
+  // Sync and append preserved wound thread points around the bobbin
+  const wound = gameState.winding.woundPoints;
+  for (let i = 0; i < wound.length; i++) {
+    const node = wound[i];
+    const bobbinPt = gameState.bobbinPoints[node.index];
+    if (bobbinPt) {
+      node.x = bobbinPt.x;
+      node.y = bobbinPt.y;
+    }
+    if (i > 0) {
+      pathPoints.push({ x: node.x, y: node.y });
+    }
+  }
+
   thread.points = pathPoints;
+}
+
+/**
+ * Shared helper to stroke a smooth cyan/teal thread curve with ambient glow
+ * and bright inner filament highlight.
+ */
+function strokeCyanThreadPath(ctx, traceCurveFn, thickness, color) {
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  traceCurveFn();
+  ctx.strokeStyle = "rgba(45, 179, 196, 0.28)";
+  ctx.lineWidth = thickness + 5;
+  ctx.stroke();
+
+  traceCurveFn();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = thickness;
+  ctx.stroke();
+
+  traceCurveFn();
+  ctx.strokeStyle = "rgba(214, 254, 255, 0.65)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.restore();
 }
 
 /**
@@ -2340,46 +2667,29 @@ function updateThreadPath() {
  */
 function drawThread(ctx) {
   const thread = gameState.thread;
-  if (!thread.isVisible || thread.points.length < 2) {
+  const feederLen = thread.feederPointCount || thread.points.length;
+  if (!thread.isVisible || feederLen < 2) {
     return;
   }
 
   const pts = thread.points;
 
-  ctx.save();
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  // Build smooth path once per stroke pass via helper
-  const traceThreadCurve = () => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const midX = (pts[i].x + pts[i + 1].x) * 0.5;
-      const midY = (pts[i].y + pts[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-    }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x, last.y);
-  };
-
-  // Outer ambient cyan glow
-  traceThreadCurve();
-  ctx.strokeStyle = "rgba(45, 179, 196, 0.28)";
-  ctx.lineWidth = thread.thickness + 5;
-  ctx.stroke();
-
-  // Main flexible industrial cyan thread body
-  traceThreadCurve();
-  ctx.strokeStyle = thread.color;
-  ctx.lineWidth = thread.thickness;
-  ctx.stroke();
-
-  // Thin crisp inner highlight filament
-  traceThreadCurve();
-  ctx.strokeStyle = "rgba(214, 254, 255, 0.65)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
+  strokeCyanThreadPath(
+    ctx,
+    () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < feederLen - 1; i++) {
+        const midX = (pts[i].x + pts[i + 1].x) * 0.5;
+        const midY = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+      }
+      const last = pts[feederLen - 1];
+      ctx.lineTo(last.x, last.y);
+    },
+    thread.thickness,
+    thread.color
+  );
 
   // Subtle glowing feedback near the spool exit and bobbin connection point
   if (thread.isConnected) {
@@ -2399,13 +2709,96 @@ function drawThread(ctx) {
       `rgba(143, 247, 255, ${0.42 * pulse})`
     );
 
+    ctx.save();
     ctx.beginPath();
     ctx.arc(thread.endX, thread.endY, 3.6, 0, Math.PI * 2);
     ctx.fillStyle = "#e8feff";
     ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* --- 8.8 Phase 8: Wound Thread Rendering -------------------------------- */
+
+/**
+ * Draws completed continuous thread segments wound around the bobbin
+ * plus the live trailing drag segment while winding is in progress.
+ */
+function drawWoundThread(ctx) {
+  const thread = gameState.thread;
+  const winding = gameState.winding;
+  const wound = winding.woundPoints;
+
+  if (!thread.isVisible || wound.length === 0) {
+    return;
   }
 
-  ctx.restore();
+  const bobbin = gameState.bobbin;
+  const orbitRadius = GAME_CONFIG.bobbinPointOrbitRadius;
+  const count = gameState.bobbinPoints.length;
+
+  // Draw completed continuous wound segments hugging the bobbin circumference
+  if (wound.length >= 2) {
+    strokeCyanThreadPath(
+      ctx,
+      () => {
+        ctx.beginPath();
+        ctx.moveTo(wound[0].x, wound[0].y);
+
+        for (let i = 1; i < wound.length; i++) {
+          const prev = wound[i - 1];
+          const curr = wound[i];
+          const stepDir = getWindingDirection(prev.index, curr.index);
+
+          if (stepDir && count > 0) {
+            const prevPt = gameState.bobbinPoints[prev.index];
+            const currPt = gameState.bobbinPoints[curr.index];
+            const a1 = prevPt ? prevPt.angle + bobbin.rotation : Math.atan2(prev.y - bobbin.y, prev.x - bobbin.x);
+            const a2 = currPt ? currPt.angle + bobbin.rotation : Math.atan2(curr.y - bobbin.y, curr.x - bobbin.x);
+            const ccw = stepDir === "counterclockwise";
+            ctx.arc(bobbin.x, bobbin.y, orbitRadius, a1, a2, ccw);
+          } else {
+            ctx.lineTo(curr.x, curr.y);
+          }
+        }
+      },
+      thread.thickness + 0.2,
+      "#7df2fc"
+    );
+
+    // Subtle wrap-joint glow nodes along completed bobbin points
+    ctx.save();
+    ctx.fillStyle = "#d8feff";
+    for (let i = 0; i < wound.length; i++) {
+      ctx.beginPath();
+      ctx.arc(wound[i].x, wound[i].y, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Draw active trailing thread guide from current bobbin point to mouse during drag
+  if (winding.isWinding && winding.previewPoint && wound.length > 0) {
+    const tip = wound[wound.length - 1];
+    const preview = winding.previewPoint;
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    ctx.lineTo(preview.x, preview.y);
+    ctx.strokeStyle = "rgba(108, 229, 240, 0.45)";
+    ctx.lineWidth = thread.thickness + 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    ctx.lineTo(preview.x, preview.y);
+    ctx.strokeStyle = "#b4fbff";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /* --- 7.5 Water / Dark Tailrace Sump Area -------------------------------- */
