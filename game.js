@@ -53,6 +53,13 @@ const GAME_CONFIG = {
   bubbleCount: 18,
   clickPulseDuration: 0.45, // Short-lived click pulse duration (seconds)
   clickPulseMaxRadius: 34,
+  visualEffects: {
+    maxParticles: 48,
+    windingParticleCount: 4,
+    completionParticleCount: 14,
+    windingParticleLifetime: 0.42,
+    completionParticleLifetime: 0.82
+  },
   statusHoldDuration: 1.25, // Hold transient status messages briefly before returning
   bobbinPointCount: 8,
   bobbinPointOrbitRadius: 46,
@@ -286,6 +293,10 @@ const gameState = {
   },
   motes: [],
   bubbles: [],
+  visualEffects: {
+    particles: [],
+    emittedEventKeys: new Set()
+  },
   // Phase 2 placeholder HUD values (driven by gameplay in future phases)
   hud: {
     levelText: GAME_CONFIG.levels[0].label,
@@ -1555,10 +1566,18 @@ function recordObjectivePoint(point, consumedThread = 0) {
   );
   objective.isComplete = objective.remainingPositions.length === 0 && !gameState.spool.isEmpty;
   objective.lastAttempt = objective.isComplete ? "complete" : "correct";
+  const effectEventPrefix =
+    `${gameState.levelProgression.currentLevelId}:${objective.currentObjectiveId}:position:${position}`;
+  spawnWindingParticleBurst(point, `${effectEventPrefix}:point`, false);
 
   if (objective.isComplete) {
     awardObjectiveCompletion(objective);
     queueLevelTransition();
+    spawnWindingParticleBurst(
+      point,
+      `${gameState.levelProgression.currentLevelId}:${objective.currentObjectiveId}:completion`,
+      true
+    );
   }
 
   updateObjectiveHud();
@@ -1863,6 +1882,8 @@ function gameLoop(timestamp) {
  * @param {number} dt - Elapsed time since last frame in seconds.
  */
 function update(dt) {
+  updateVisualEffectParticles(dt);
+
   if (
     gameState.lifecycleState === GAME_LIFECYCLE_STATES.FAILED ||
     gameState.failure.isFailed
@@ -2708,6 +2729,77 @@ function updateInteraction(dt) {
   }
 }
 
+function spawnWindingParticleBurst(point, eventKey, isCompletion) {
+  const cfg = GAME_CONFIG.visualEffects;
+  const effects = gameState.visualEffects;
+  if (!point || effects.emittedEventKeys.has(eventKey)) {
+    return false;
+  }
+
+  const maxParticles = Math.max(0, Math.floor(cfg.maxParticles));
+  if (maxParticles === 0) {
+    return false;
+  }
+
+  effects.emittedEventKeys.add(eventKey);
+
+  const particleCount = isCompletion
+    ? cfg.completionParticleCount
+    : cfg.windingParticleCount;
+  const lifetime = isCompletion
+    ? cfg.completionParticleLifetime
+    : cfg.windingParticleLifetime;
+  const minSpeed = isCompletion ? 28 : 18;
+  const speedRange = isCompletion ? 34 : 22;
+  const minRadius = isCompletion ? 1.8 : 1.2;
+  const radiusRange = isCompletion ? 1.4 : 0.8;
+  const color = isCompletion ? "#8ff7ff" : "#b4fbff";
+
+  for (let i = 0; i < particleCount; i++) {
+    while (effects.particles.length >= maxParticles) {
+      effects.particles.shift();
+    }
+
+    const angle = (i / particleCount) * Math.PI * 2 + Math.random() * 0.2;
+    const speed = minSpeed + Math.random() * speedRange;
+    effects.particles.push({
+      x: point.x,
+      y: point.y,
+      velocityX: Math.cos(angle) * speed,
+      velocityY: Math.sin(angle) * speed,
+      lifetime: lifetime,
+      maxLifetime: lifetime,
+      radius: minRadius + Math.random() * radiusRange,
+      color: color,
+      alpha: isCompletion ? 0.9 : 0.76
+    });
+  }
+
+  return true;
+}
+
+function updateVisualEffectParticles(dt) {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const particles = gameState.visualEffects.particles;
+  const maxParticles = Math.max(0, Math.floor(GAME_CONFIG.visualEffects.maxParticles));
+  while (particles.length > maxParticles) {
+    particles.shift();
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const particle = particles[i];
+    particle.x += particle.velocityX * dt;
+    particle.y += particle.velocityY * dt;
+    particle.lifetime -= dt;
+    if (particle.lifetime <= 0) {
+      particles.splice(i, 1);
+    }
+  }
+}
+
 /* ==========================================================================
    8. Render Pipeline, Environment & Cursor Drawing
    ========================================================================== */
@@ -2740,10 +2832,30 @@ function render() {
   drawSubtleLighting(ctx);
   drawAtmosphere(ctx);
   drawDriftingFog(ctx);
+  drawVisualEffectParticles(ctx);
   drawClickPulses(ctx);
   drawCustomCursor(ctx);
 
   endLogicalFrame(ctx);
+}
+
+function drawVisualEffectParticles(ctx) {
+  const particles = gameState.visualEffects.particles;
+  if (particles.length === 0) {
+    return;
+  }
+
+  ctx.save();
+  for (let i = 0; i < particles.length; i++) {
+    const particle = particles[i];
+    const lifeRatio = Math.max(0, particle.lifetime / particle.maxLifetime);
+    ctx.globalAlpha = particle.alpha * lifeRatio;
+    ctx.fillStyle = particle.color;
+    ctx.beginPath();
+    ctx.arc(particle.x, particle.y, particle.radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 /* --- 7.1 Dark Industrial Background ------------------------------------- */
