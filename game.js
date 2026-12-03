@@ -331,6 +331,11 @@ const gameState = {
     threadUsed: 0,
     startedWithTimerSeconds: 0
   },
+  // Phase 18 terminal failure state
+  failure: {
+    isFailed: false,
+    reason: null
+  },
   // Phase 17 cumulative score and one-time event keys
   score: {
     current: GAME_CONFIG.scoring.initialScore,
@@ -589,6 +594,10 @@ function isInsideGameplayArea(x, y) {
 }
 
 function handleCanvasMouseMove(event) {
+  if (gameState.failure.isFailed) {
+    return;
+  }
+
   const pos = screenToLogical(event.clientX, event.clientY);
   const inside = isInsideGameplayArea(pos.x, pos.y);
   const interaction = gameState.interaction;
@@ -622,6 +631,10 @@ function handleCanvasMouseMove(event) {
 }
 
 function handleCanvasMouseDown(event) {
+  if (gameState.failure.isFailed) {
+    return;
+  }
+
   // Ignore non-primary mouse buttons or events originating outside the canvas
   if (event.button !== 0 || event.target !== viewport.canvas) {
     return;
@@ -653,8 +666,23 @@ function handleCanvasMouseDown(event) {
     return;
   }
 
-  if (collision.hoveredPoint && startWinding(collision.hoveredPoint)) {
+  const startResult = collision.hoveredPoint
+    ? startWinding(collision.hoveredPoint)
+    : false;
+  if (startResult === true) {
     interaction.statusHoldTimer = 0;
+    return;
+  }
+  if (startResult === "incorrect-objective") {
+    interaction.isMouseDown = false;
+    interaction.statusHoldTimer = GAME_CONFIG.objectives.feedbackDuration;
+    return;
+  }
+  if (startResult === "spool-empty") {
+    interaction.isMouseDown = false;
+    interaction.state = "SPOOL_EMPTY";
+    interaction.statusHoldTimer = 0;
+    setInteractionStatus("SPOOL EMPTY", "amber");
     return;
   }
 
@@ -672,6 +700,11 @@ function handleCanvasMouseUp(event) {
   }
 
   const interaction = gameState.interaction;
+  if (gameState.failure.isFailed) {
+    interaction.isMouseDown = false;
+    return;
+  }
+
   if (!interaction.isMouseDown) {
     return;
   }
@@ -689,6 +722,11 @@ function handleCanvasMouseUp(event) {
 
 function handleWindowMouseUp() {
   const interaction = gameState.interaction;
+  if (gameState.failure.isFailed) {
+    interaction.isMouseDown = false;
+    return;
+  }
+
   if (!interaction.isMouseDown && !gameState.winding.isWinding) {
     return;
   }
@@ -706,6 +744,13 @@ function handleWindowMouseUp() {
 
 function handleCanvasMouseLeave() {
   const interaction = gameState.interaction;
+  if (gameState.failure.isFailed) {
+    interaction.isInside = false;
+    interaction.isMouseDown = false;
+    updateCanvasCursorVisibility(false);
+    return;
+  }
+
   interaction.isInside = false;
   interaction.isMouseDown = false;
   updateCanvasCursorVisibility(false);
@@ -960,16 +1005,28 @@ function clearBobbinSelection() {
 
 /**
  * Starts an active mouse-controlled winding action from a valid bobbin point.
- * Returns true if winding started, or false if the starting point is invalid.
+ * @returns {boolean|string} True when started, false for invalid input, or a
+ * status string for an objective mismatch or accepted point that empties spool.
  */
 function startWinding(startPoint) {
-  if (!startPoint || !startPoint.active || gameState.spool.isEmpty || gameState.spool.remainingThread <= 0) {
+  if (
+    gameState.failure.isFailed ||
+    !startPoint ||
+    !startPoint.active ||
+    gameState.spool.isEmpty ||
+    gameState.spool.remainingThread <= 0
+  ) {
     return false;
   }
 
   const winding = gameState.winding;
 
   if (winding.woundPoints.length === 0) {
+    if (getIncorrectObjectivePoint([startPoint])) {
+      rejectIncorrectObjectivePoint(startPoint);
+      return "incorrect-objective";
+    }
+
     // First winding action: anchor feeder thread at this valid bobbin point
     gameState.thread.targetPointId = startPoint.id;
     winding.woundPoints.push({
@@ -989,10 +1046,21 @@ function startWinding(startPoint) {
     if (!stepDir) {
       return false;
     }
-    if (!addThreadPathPoint(startPoint) || gameState.spool.isEmpty) {
+    if (getIncorrectObjectivePoint([startPoint])) {
+      rejectIncorrectObjectivePoint(startPoint);
+      return "incorrect-objective";
+    }
+    if (!addThreadPathPoint(startPoint)) {
       return false;
     }
     winding.direction = stepDir;
+    if (gameState.spool.isEmpty) {
+      winding.lastDirection = stepDir;
+      winding.direction = null;
+      winding.hasAdvancedThisDrag = false;
+      winding.previewPoint = null;
+      return "spool-empty";
+    }
   }
 
   winding.isWinding = true;
@@ -1010,7 +1078,7 @@ function startWinding(startPoint) {
  */
 function updateWinding(mouseX, mouseY) {
   const winding = gameState.winding;
-  if (!winding.isWinding || gameState.spool.isEmpty) {
+  if (gameState.failure.isFailed || !winding.isWinding || gameState.spool.isEmpty) {
     return;
   }
 
@@ -1022,6 +1090,13 @@ function updateWinding(mouseX, mouseY) {
     return;
   }
 
+  const incorrectPoint = getIncorrectObjectivePoint(validation.nextPoints);
+  if (incorrectPoint) {
+    winding.previewPoint = null;
+    rejectIncorrectObjectivePoint(incorrectPoint);
+    return;
+  }
+
   winding.previewPoint = { x: mouseX, y: mouseY };
 
   if (validation.isNewPoint && validation.nextPoints.length > 0) {
@@ -1030,14 +1105,18 @@ function updateWinding(mouseX, mouseY) {
     }
 
     for (let i = 0; i < validation.nextPoints.length; i++) {
-      addThreadPathPoint(validation.nextPoints[i]);
+      if (!addThreadPathPoint(validation.nextPoints[i])) {
+        return;
+      }
       if (gameState.spool.isEmpty) {
         return;
       }
     }
   }
 
-  setInteractionStatus("WINDING IN PROGRESS", "teal");
+  if (!isIncorrectObjectiveFeedbackActive()) {
+    setInteractionStatus("WINDING IN PROGRESS", "teal");
+  }
   updateThreadPath();
 }
 
@@ -1066,6 +1145,11 @@ function stopWinding() {
   if (gameState.spool.isEmpty) {
     gameState.interaction.statusHoldTimer = 0;
     setInteractionStatus("SPOOL EMPTY", "amber");
+    return;
+  }
+
+  if (isIncorrectObjectiveFeedbackActive()) {
+    gameState.interaction.statusHoldTimer = gameState.objective.feedbackTimer;
     return;
   }
 
@@ -1107,7 +1191,12 @@ function calculateThreadConsumption(fromPoint, toPoint) {
  */
 function consumeSpoolThread(amount) {
   const spool = gameState.spool;
-  if (spool.isEmpty || !Number.isFinite(amount) || amount <= 0) {
+  if (
+    gameState.failure.isFailed ||
+    spool.isEmpty ||
+    !Number.isFinite(amount) ||
+    amount <= 0
+  ) {
     return 0;
   }
 
@@ -1132,6 +1221,7 @@ function consumeSpoolThread(amount) {
       gameState.interaction.statusHoldTimer = 0;
       setInteractionStatus("SPOOL EMPTY", "amber");
     }
+    updateFailureState();
   }
 
   return actualConsumed;
@@ -1142,7 +1232,11 @@ function consumeSpoolThread(amount) {
  * and consumes the newly added arc segment from the spool.
  */
 function addThreadPathPoint(point) {
-  if (gameState.spool.isEmpty) {
+  if (gameState.failure.isFailed || gameState.spool.isEmpty) {
+    return false;
+  }
+  if (getIncorrectObjectivePoint([point])) {
+    rejectIncorrectObjectivePoint(point);
     return false;
   }
 
@@ -1167,15 +1261,67 @@ function addThreadPathPoint(point) {
   selectBobbinPoint(point);
   updateThreadPath();
 
+  recordObjectivePoint(point, consumptionAmount);
+
   if (consumptionAmount > 0) {
     consumeSpoolThread(consumptionAmount);
   }
 
-  if (!gameState.spool.isEmpty) {
-    recordObjectivePoint(point, consumptionAmount);
+  return true;
+}
+
+/**
+ * Returns the first point that does not match the objective positions at the
+ * current progress offset, or null when the sequence accepts the entire list.
+ * @param {Array<{id: string}>} points
+ * @returns {{id: string}|null}
+ */
+function getIncorrectObjectivePoint(points) {
+  const objective = gameState.objective;
+  if (!objective.enabled || objective.isComplete) {
+    return null;
   }
 
-  return true;
+  let position = objective.completedPatternPositions.length;
+  for (const point of points) {
+    if (objective.requiredPattern[position] !== point.id) {
+      return point;
+    }
+    position += 1;
+  }
+
+  return null;
+}
+
+/**
+ * Records visible feedback for a seam-pattern mismatch without applying a
+ * winding, spool, tension, or score change.
+ * @param {{id: string}} point
+ */
+function rejectIncorrectObjectivePoint(point) {
+  const objective = gameState.objective;
+  const position = objective.completedPatternPositions.length;
+  const expectedId = objective.requiredPattern[position];
+  const expectedPoint = gameState.bobbinPoints.find(
+    (candidate) => candidate.id === expectedId
+  );
+  const expectedLabel = expectedPoint
+    ? String(expectedPoint.index + 1).padStart(2, "0")
+    : "--";
+
+  objective.lastAttempt = "incorrect";
+  objective.lastAttemptPointId = point.id;
+  objective.feedbackTimer = GAME_CONFIG.objectives.feedbackDuration;
+  updateObjectiveHud();
+  setInteractionStatus(`INCORRECT POSITION · EXPECTED ${expectedLabel}`, "amber");
+}
+
+/**
+ * Reports whether the incorrect-attempt feedback period is still active.
+ */
+function isIncorrectObjectiveFeedbackActive() {
+  const objective = gameState.objective;
+  return objective.lastAttempt === "incorrect" && objective.feedbackTimer > 0;
 }
 
 /**
@@ -1185,7 +1331,17 @@ function addThreadPathPoint(point) {
  */
 function recordObjectivePoint(point, consumedThread = 0) {
   const objective = gameState.objective;
-  if (!objective.enabled || objective.isComplete || gameState.spool.isEmpty) {
+  if (
+    gameState.failure.isFailed ||
+    !objective.enabled ||
+    objective.isComplete ||
+    gameState.spool.isEmpty
+  ) {
+    return;
+  }
+
+  if (getIncorrectObjectivePoint([point])) {
+    rejectIncorrectObjectivePoint(point);
     return;
   }
 
@@ -1202,15 +1358,8 @@ function recordObjectivePoint(point, consumedThread = 0) {
   }
 
   const position = objective.completedPatternPositions.length;
-  const expectedPointId = objective.requiredPattern[position];
   objective.lastAttemptPointId = point.id;
   objective.feedbackTimer = GAME_CONFIG.objectives.feedbackDuration;
-
-  if (point.id !== expectedPointId) {
-    objective.lastAttempt = "incorrect";
-    updateObjectiveHud();
-    return;
-  }
 
   objective.completedPatternPositions.push({
     position: position,
@@ -1313,6 +1462,10 @@ function getRequiredPatternThreadLength(pattern) {
 function adjustScore(amount, reason) {
   const cfg = GAME_CONFIG.scoring;
   const score = gameState.score;
+  if (gameState.failure.isFailed) {
+    return false;
+  }
+
   if (!cfg.enabled) {
     updateScoreHud();
     return false;
@@ -1363,9 +1516,16 @@ function updateObjective(dt) {
 
   objective.feedbackTimer = Math.max(0, objective.feedbackTimer - dt);
   if (objective.feedbackTimer === 0) {
+    const restoreWindingStatus =
+      objective.lastAttempt === "incorrect" &&
+      gameState.winding.isWinding &&
+      gameState.hud.statusText.startsWith("INCORRECT POSITION");
     objective.lastAttempt = "none";
     objective.lastAttemptPointId = null;
     updateObjectiveHud();
+    if (restoreWindingStatus) {
+      setInteractionStatus("WINDING IN PROGRESS", "teal");
+    }
   }
 }
 
@@ -1528,8 +1688,15 @@ function gameLoop(timestamp) {
  * @param {number} dt - Elapsed time since last frame in seconds.
  */
 function update(dt) {
+  if (gameState.failure.isFailed) {
+    return;
+  }
+
   gameState.elapsedTime += dt;
   updateCycleTimer(dt);
+  if (updateFailureState()) {
+    return;
+  }
 
   updateTorqueSurges(dt);
   updateTurbineTorque(dt);
@@ -1592,6 +1759,55 @@ function updateCycleTimer(dt) {
       hudElements.timer.textContent = timerText;
     }
   }
+}
+
+/**
+ * Detects a terminal condition once, giving completed objectives priority.
+ * @returns {boolean} True if a failure was triggered.
+ */
+function updateFailureState() {
+  if (gameState.failure.isFailed || gameState.objective.isComplete) {
+    return false;
+  }
+
+  if (gameState.hud.timerSeconds <= 0) {
+    return triggerFailure("TIME EXPIRED");
+  }
+  if (gameState.spool.isEmpty) {
+    return triggerFailure("SPOOL EMPTY");
+  }
+
+  return false;
+}
+
+/**
+ * Locks gameplay interactions while preserving the final objective and score.
+ * @param {"TIME EXPIRED"|"SPOOL EMPTY"} reason
+ * @returns {boolean} True when this call triggered failure.
+ */
+function triggerFailure(reason) {
+  const failure = gameState.failure;
+  if (failure.isFailed || gameState.objective.isComplete) {
+    return false;
+  }
+
+  failure.isFailed = true;
+  failure.reason = reason;
+
+  const winding = gameState.winding;
+  winding.isWinding = false;
+  winding.direction = null;
+  winding.previewPoint = null;
+  winding.hasAdvancedThisDrag = false;
+
+  const interaction = gameState.interaction;
+  interaction.isMouseDown = false;
+  interaction.state = "FAILED";
+  interaction.statusHoldTimer = 0;
+
+  updateThreadPath();
+  setInteractionStatus(reason, "amber");
+  return true;
 }
 
 /* --- 7.0 Phase 11, Phase 12 & Phase 15: Turbine Torque & Rotation -------- */
