@@ -441,6 +441,116 @@ const GAME_CONFIG = {
   }
 };
 
+function validateCampaignConfiguration(config = GAME_CONFIG) {
+  const invalid = (message) => {
+    throw new Error(`Invalid campaign configuration: ${message}`);
+  };
+
+  if (!config || typeof config !== "object") {
+    invalid("configuration must be an object.");
+  }
+  if (!Array.isArray(config.levels) || config.levels.length !== 10) {
+    invalid("exactly 10 levels must be configured.");
+  }
+  if (
+    config.bobbinPointCount !== 8 ||
+    !config.objectives ||
+    !Array.isArray(config.objectives.patterns)
+  ) {
+    invalid("the existing 8 bobbin points and objective patterns must be configured.");
+  }
+
+  const pointIds = new Set(
+    Array.from(
+      { length: config.bobbinPointCount },
+      (_, index) => `bobbin-pt-${index + 1}`
+    )
+  );
+  const patternsById = new Map();
+  for (const pattern of config.objectives.patterns) {
+    if (!pattern || typeof pattern.id !== "string" || pattern.id.trim() === "") {
+      invalid("every objective must have a non-empty ID.");
+    }
+    if (patternsById.has(pattern.id)) {
+      invalid(`duplicate objective ID "${pattern.id}".`);
+    }
+    if (!Array.isArray(pattern.requiredPattern) || pattern.requiredPattern.length === 0) {
+      invalid(`objective "${pattern.id}" must have a non-empty pattern.`);
+    }
+    for (const pointId of pattern.requiredPattern) {
+      if (typeof pointId !== "string" || !pointIds.has(pointId)) {
+        invalid(`objective "${pattern.id}" references an unknown bobbin point.`);
+      }
+    }
+    patternsById.set(pattern.id, pattern);
+  }
+
+  if (
+    config.objectives.initialObjectiveId &&
+    !patternsById.has(config.objectives.initialObjectiveId)
+  ) {
+    invalid("the initial objective reference does not exist.");
+  }
+
+  const expectedDifficulties = [
+    "BEGINNER",
+    "BEGINNER",
+    "EASY",
+    "EASY",
+    "INTERMEDIATE",
+    "INTERMEDIATE",
+    "HARD",
+    "HARD",
+    "ADVANCED",
+    "ADVANCED"
+  ];
+  const levelIds = new Set();
+  const referencedObjectiveIds = new Set();
+  for (let index = 0; index < config.levels.length; index++) {
+    const level = config.levels[index];
+    if (!level || typeof level.id !== "string" || level.id.trim() === "") {
+      invalid(`level ${index + 1} must have a non-empty ID.`);
+    }
+    if (levelIds.has(level.id)) {
+      invalid(`duplicate level ID "${level.id}".`);
+    }
+    levelIds.add(level.id);
+
+    const expectedLabel = `LEVEL ${String(index + 1).padStart(2, "0")}`;
+    if (level.label !== expectedLabel) {
+      invalid(`level ${index + 1} must use label "${expectedLabel}".`);
+    }
+    if (level.difficulty !== expectedDifficulties[index]) {
+      invalid(`level ${index + 1} has an incorrect difficulty group.`);
+    }
+    if (typeof level.objectiveId !== "string" || !patternsById.has(level.objectiveId)) {
+      invalid(`level "${level.id}" references a missing objective.`);
+    }
+    if (referencedObjectiveIds.has(level.objectiveId)) {
+      invalid(`objective "${level.objectiveId}" is assigned to more than one level.`);
+    }
+    referencedObjectiveIds.add(level.objectiveId);
+
+    if (!Number.isFinite(level.timerSeconds) || level.timerSeconds <= 0) {
+      invalid(`level "${level.id}" must have a positive finite timer.`);
+    }
+    if (!Number.isFinite(level.spoolCapacity) || level.spoolCapacity <= 0) {
+      invalid(`level "${level.id}" must have a positive finite spool capacity.`);
+    }
+    if (
+      !Number.isFinite(level.startingThread) ||
+      level.startingThread <= 0 ||
+      level.startingThread > level.spoolCapacity
+    ) {
+      invalid(`level "${level.id}" has an invalid starting thread amount.`);
+    }
+  }
+
+  return true;
+}
+
+validateCampaignConfiguration();
+
 const AUDIO_EFFECTS = {
   windingStart: [
     { frequency: 880, endFrequency: 560, duration: 0.05, waveform: "square", volume: 0.2 }
@@ -746,112 +856,6 @@ const hudElements = {
   statusLed: null
 };
 
-function validateCampaignConfiguration(config = GAME_CONFIG) {
-  const invalid = (message) => {
-    throw new Error(`Invalid campaign configuration: ${message}`);
-  };
-
-  if (!config || typeof config !== "object") {
-    invalid("configuration must be an object.");
-  }
-  if (!Array.isArray(config.levels) || config.levels.length !== 10) {
-    invalid("exactly 10 levels must be configured.");
-  }
-  if (
-    config.bobbinPointCount !== 8 ||
-    !config.objectives ||
-    !Array.isArray(config.objectives.patterns)
-  ) {
-    invalid("the existing 8 bobbin points and objective patterns must be configured.");
-  }
-
-  const pointIds = new Set(
-    Array.from(
-      { length: config.bobbinPointCount },
-      (_, index) => `bobbin-pt-${index + 1}`
-    )
-  );
-  const patternsById = new Map();
-  for (const pattern of config.objectives.patterns) {
-    if (!pattern || typeof pattern.id !== "string" || pattern.id.trim() === "") {
-      invalid("every objective must have a non-empty ID.");
-    }
-    if (patternsById.has(pattern.id)) {
-      invalid(`duplicate objective ID "${pattern.id}".`);
-    }
-    if (!Array.isArray(pattern.requiredPattern) || pattern.requiredPattern.length === 0) {
-      invalid(`objective "${pattern.id}" must have a non-empty pattern.`);
-    }
-    if (pattern.requiredPattern.some((pointId) => !pointIds.has(pointId))) {
-      invalid(`objective "${pattern.id}" references an unknown bobbin point.`);
-    }
-    patternsById.set(pattern.id, pattern);
-  }
-
-  if (
-    config.objectives.initialObjectiveId &&
-    !patternsById.has(config.objectives.initialObjectiveId)
-  ) {
-    invalid("the initial objective reference does not exist.");
-  }
-
-  const expectedDifficulties = [
-    "BEGINNER",
-    "BEGINNER",
-    "EASY",
-    "EASY",
-    "INTERMEDIATE",
-    "INTERMEDIATE",
-    "HARD",
-    "HARD",
-    "ADVANCED",
-    "ADVANCED"
-  ];
-  const levelIds = new Set();
-  const referencedObjectiveIds = new Set();
-  for (let index = 0; index < config.levels.length; index++) {
-    const level = config.levels[index];
-    if (!level || typeof level.id !== "string" || level.id.trim() === "") {
-      invalid(`level ${index + 1} must have a non-empty ID.`);
-    }
-    if (levelIds.has(level.id)) {
-      invalid(`duplicate level ID "${level.id}".`);
-    }
-    levelIds.add(level.id);
-
-    const expectedLabel = `LEVEL ${String(index + 1).padStart(2, "0")}`;
-    if (level.label !== expectedLabel) {
-      invalid(`level ${index + 1} must use label "${expectedLabel}".`);
-    }
-    if (level.difficulty !== expectedDifficulties[index]) {
-      invalid(`level ${index + 1} has an incorrect difficulty group.`);
-    }
-    if (typeof level.objectiveId !== "string" || !patternsById.has(level.objectiveId)) {
-      invalid(`level "${level.id}" references a missing objective.`);
-    }
-    if (referencedObjectiveIds.has(level.objectiveId)) {
-      invalid(`objective "${level.objectiveId}" is assigned to more than one level.`);
-    }
-    referencedObjectiveIds.add(level.objectiveId);
-
-    if (!Number.isFinite(level.timerSeconds) || level.timerSeconds <= 0) {
-      invalid(`level "${level.id}" must have a positive finite timer.`);
-    }
-    if (!Number.isFinite(level.spoolCapacity) || level.spoolCapacity <= 0) {
-      invalid(`level "${level.id}" must have a positive finite spool capacity.`);
-    }
-    if (
-      !Number.isFinite(level.startingThread) ||
-      level.startingThread <= 0 ||
-      level.startingThread > level.spoolCapacity
-    ) {
-      invalid(`level "${level.id}" has an invalid starting thread amount.`);
-    }
-  }
-
-  return true;
-}
-
 /* ==========================================================================
    3. Initialization & Event Listeners
    ========================================================================== */
@@ -861,8 +865,6 @@ function validateCampaignConfiguration(config = GAME_CONFIG) {
  * resize handling, and starts the requestAnimationFrame loop.
  */
 function initGame() {
-  validateCampaignConfiguration();
-
   const canvas = document.getElementById("gameCanvas");
   if (!canvas) {
     return;
