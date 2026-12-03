@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 15
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 16
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -59,6 +59,28 @@ const GAME_CONFIG = {
   bobbinPointHitRadius: 12,
   windingMaxBoundaryRadius: 112,
   windingMinBoundaryRadius: 16,
+  // Phase 16 ordered seam objectives; patterns reference stable bobbin point IDs.
+  objectives: {
+    enabled: true,
+    feedbackDuration: 1.4,
+    initialObjectiveId: "standard-seam",
+    patterns: [
+      {
+        id: "standard-seam",
+        title: "WIND THE SEAM PATTERN",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8"
+        ]
+      }
+    ]
+  },
   // Phase 9 thread tension system configuration
   tension: {
     baseline: 38,
@@ -278,6 +300,19 @@ const gameState = {
     hasAdvancedThisDrag: false,
     previewPoint: null // Clamped pointer position while actively winding
   },
+  // Phase 16 active objective progress and transient sequence feedback
+  objective: {
+    enabled: true,
+    currentObjectiveId: null,
+    title: "",
+    requiredPattern: [],
+    completedPatternPositions: [],
+    remainingPositions: [],
+    isComplete: false,
+    lastAttempt: "none",
+    lastAttemptPointId: null,
+    feedbackTimer: 0
+  },
   // Phase 9 thread tension state (synchronized with HUD)
   tension: {
     current: 38,
@@ -308,6 +343,8 @@ const gameState = {
 const hudElements = {
   level: null,
   objective: null,
+  objectiveProgress: null,
+  patternSequence: null,
   timer: null,
   tensionTrack: null,
   tensionValue: null,
@@ -353,6 +390,7 @@ function initGame() {
 
   initAmbientParticles();
   createBobbinInteractionPoints();
+  initObjectiveSystem();
   initializeThread();
   initFog();
   initHud();
@@ -735,6 +773,35 @@ function createBobbinInteractionPoints() {
 }
 
 /**
+ * Loads the configured seam objective and validates its point references.
+ */
+function initObjectiveSystem() {
+  const cfg = GAME_CONFIG.objectives;
+  const objective = gameState.objective;
+  const definition = cfg.patterns.find((pattern) => pattern.id === cfg.initialObjectiveId);
+  if (!definition || !Array.isArray(definition.requiredPattern) || definition.requiredPattern.length === 0) {
+    throw new Error(`Invalid initial seam objective: ${cfg.initialObjectiveId}`);
+  }
+
+  const pointIds = new Set(gameState.bobbinPoints.map((point) => point.id));
+  if (definition.requiredPattern.some((pointId) => !pointIds.has(pointId))) {
+    throw new Error(`Seam objective "${definition.id}" references an unknown bobbin point.`);
+  }
+
+  objective.enabled = cfg.enabled;
+  objective.currentObjectiveId = definition.id;
+  objective.title = definition.title;
+  objective.requiredPattern = definition.requiredPattern.slice();
+  objective.completedPatternPositions = [];
+  objective.remainingPositions = definition.requiredPattern.slice();
+  objective.isComplete = false;
+  objective.lastAttempt = "none";
+  objective.lastAttemptPointId = null;
+  objective.feedbackTimer = 0;
+  gameState.hud.objectiveText = definition.title;
+}
+
+/**
  * Recomputes interaction point logical coordinates from the current
  * bobbin center, orbit radius, and rotation.
  */
@@ -884,6 +951,7 @@ function startWinding(startPoint) {
       index: startPoint.index
     });
     winding.currentPointIndex = startPoint.index;
+    recordObjectivePoint(startPoint);
   } else if (startPoint.index === winding.currentPointIndex) {
     // Resuming cleanly from the current wound thread end point
     winding.currentPointIndex = startPoint.index;
@@ -1075,7 +1143,63 @@ function addThreadPathPoint(point) {
     consumeSpoolThread(consumptionAmount);
   }
 
+  if (!gameState.spool.isEmpty) {
+    recordObjectivePoint(point);
+  }
+
   return true;
+}
+
+/**
+ * Records a point already accepted by the winding path against the next
+ * required seam position. This never changes winding validation or consumption.
+ * @param {{id: string}} point
+ */
+function recordObjectivePoint(point) {
+  const objective = gameState.objective;
+  if (!objective.enabled || objective.isComplete || gameState.spool.isEmpty) {
+    return;
+  }
+
+  const position = objective.completedPatternPositions.length;
+  const expectedPointId = objective.requiredPattern[position];
+  objective.lastAttemptPointId = point.id;
+  objective.feedbackTimer = GAME_CONFIG.objectives.feedbackDuration;
+
+  if (point.id !== expectedPointId) {
+    objective.lastAttempt = "incorrect";
+    updateObjectiveHud();
+    return;
+  }
+
+  objective.completedPatternPositions.push({
+    position: position,
+    pointId: point.id
+  });
+  objective.remainingPositions = objective.requiredPattern.slice(
+    objective.completedPatternPositions.length
+  );
+  objective.isComplete = objective.remainingPositions.length === 0 && !gameState.spool.isEmpty;
+  objective.lastAttempt = objective.isComplete ? "complete" : "correct";
+  updateObjectiveHud();
+}
+
+/**
+ * Expires temporary objective feedback while keeping completion persistent.
+ * @param {number} dt
+ */
+function updateObjective(dt) {
+  const objective = gameState.objective;
+  if (objective.isComplete || objective.feedbackTimer <= 0 || !Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  objective.feedbackTimer = Math.max(0, objective.feedbackTimer - dt);
+  if (objective.feedbackTimer === 0) {
+    objective.lastAttempt = "none";
+    objective.lastAttemptPointId = null;
+    updateObjectiveHud();
+  }
 }
 
 /**
@@ -1268,6 +1392,7 @@ function update(dt) {
   updateTension(dt);
   updateThreadDynamicVisuals(dt);
   updateThreadPath();
+  updateObjective(dt);
   updateFog(dt);
 }
 
@@ -3274,6 +3399,7 @@ function drawBobbinInteractionPoints(ctx) {
     const point = points[i];
     const pulse = 0.5 + 0.5 * Math.sin(t * 3.0 + point.index * 0.78);
     const visibility = getTargetIndicatorVisibility(point);
+    const objectiveState = getObjectivePointState(point.id);
 
     if (!point.active) {
       ctx.beginPath();
@@ -3290,9 +3416,25 @@ function drawBobbinInteractionPoints(ctx) {
 
     // Normal state: small glowing outer ring + cyan circular marker dimmed by fog distance
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 7.5 + pulse * 1.3 * visibility, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(45, 179, 196, ${((0.32 + pulse * 0.2) * visibility).toFixed(3)})`;
-    ctx.lineWidth = 1.2;
+    const ringRadius = objectiveState === "next"
+      ? 9 + pulse * 2
+      : 7.5 + pulse * 1.3 * visibility;
+    ctx.arc(point.x, point.y, ringRadius, 0, Math.PI * 2);
+    if (objectiveState === "next") {
+      ctx.strokeStyle = `rgba(226, 162, 59, ${(0.72 + pulse * 0.24).toFixed(3)})`;
+    } else if (objectiveState === "incorrect") {
+      ctx.strokeStyle = `rgba(255, 117, 86, ${(0.62 + pulse * 0.28).toFixed(3)})`;
+    } else if (objectiveState === "remaining") {
+      ctx.strokeStyle = `rgba(92, 224, 236, ${((0.5 + pulse * 0.2) * visibility).toFixed(3)})`;
+    } else {
+      const completedBoost = objectiveState === "completed" ? 0.18 : 0;
+      ctx.strokeStyle = `rgba(45, 179, 196, ${((0.32 + pulse * 0.2 + completedBoost) * visibility).toFixed(3)})`;
+    }
+    ctx.lineWidth = objectiveState === "next" || objectiveState === "incorrect"
+      ? 2
+      : objectiveState === "remaining"
+        ? 1.6
+        : 1.2;
     ctx.stroke();
 
     ctx.save();
@@ -3305,13 +3447,48 @@ function drawBobbinInteractionPoints(ctx) {
 
     ctx.beginPath();
     ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = PALETTE.tealBright;
+    ctx.fillStyle = objectiveState === "next"
+      ? PALETTE.amberGlow
+      : objectiveState === "incorrect"
+        ? "#ff7556"
+        : PALETTE.tealBright;
     ctx.fill();
 
     ctx.restore();
   }
 
   ctx.restore();
+}
+
+/**
+ * Returns the current objective role for a bobbin indicator.
+ */
+function getObjectivePointState(pointId) {
+  const objective = gameState.objective;
+  if (!objective.enabled || objective.isComplete) {
+    return objective.isComplete && objective.completedPatternPositions.some((position) => position.pointId === pointId)
+      ? "completed"
+      : "normal";
+  }
+
+  const expectedPointId = objective.remainingPositions[0];
+  if (pointId === expectedPointId) {
+    return "next";
+  }
+  if (
+    objective.lastAttempt === "incorrect" &&
+    objective.feedbackTimer > 0 &&
+    pointId === objective.lastAttemptPointId
+  ) {
+    return "incorrect";
+  }
+  if (objective.remainingPositions.includes(pointId)) {
+    return "remaining";
+  }
+  if (objective.completedPatternPositions.some((position) => position.pointId === pointId)) {
+    return "completed";
+  }
+  return "normal";
 }
 
 /**
@@ -4089,6 +4266,8 @@ function drawCustomCursor(ctx) {
 function initHud() {
   hudElements.level = document.getElementById("hudLevel");
   hudElements.objective = document.getElementById("hudObjective");
+  hudElements.objectiveProgress = document.getElementById("hudObjectiveProgress");
+  hudElements.patternSequence = document.getElementById("hudPatternSequence");
   hudElements.timer = document.getElementById("hudTimer");
   hudElements.tensionTrack = document.getElementById("hudTensionTrack");
   hudElements.tensionValue = document.getElementById("hudTensionValue");
@@ -4244,6 +4423,8 @@ function syncHudDisplay() {
     hudElements.objective.textContent = hud.objectiveText;
   }
 
+  updateObjectiveHud();
+
   if (hudElements.timer) {
     hudElements.timer.textContent = formatTimer(hud.timerSeconds);
   }
@@ -4266,6 +4447,47 @@ function syncHudDisplay() {
 
   if (hudElements.statusLed) {
     hudElements.statusLed.className = `status-led status-led--${hud.statusLed}`;
+  }
+}
+
+/**
+ * Displays the configured seam sequence and its current progress in the HUD.
+ */
+function updateObjectiveHud() {
+  const objective = gameState.objective;
+  if (hudElements.objective) {
+    hudElements.objective.textContent = objective.title || gameState.hud.objectiveText;
+  }
+  if (hudElements.patternSequence) {
+    const labels = objective.requiredPattern.map((pointId) => {
+      const point = gameState.bobbinPoints.find((candidate) => candidate.id === pointId);
+      return String(point ? point.index + 1 : pointId).padStart(2, "0");
+    });
+    hudElements.patternSequence.textContent = `SEAM ${labels.join(" → ")}`;
+    hudElements.patternSequence.setAttribute(
+      "aria-label",
+      `Required seam pattern: ${labels.join(", ")}`
+    );
+  }
+  if (hudElements.objectiveProgress) {
+    const completed = objective.completedPatternPositions.length;
+    const total = objective.requiredPattern.length;
+    if (objective.isComplete) {
+      hudElements.objectiveProgress.textContent = `COMPLETE · ${total} / ${total}`;
+    } else if (objective.lastAttempt === "incorrect" && objective.feedbackTimer > 0) {
+      const expectedId = objective.remainingPositions[0];
+      const expectedPoint = gameState.bobbinPoints.find((point) => point.id === expectedId);
+      const expectedLabel = expectedPoint ? String(expectedPoint.index + 1).padStart(2, "0") : "--";
+      hudElements.objectiveProgress.textContent =
+        `MISSED · EXPECTED ${expectedLabel} · ${completed} / ${total}`;
+    } else {
+      const nextId = objective.remainingPositions[0];
+      const nextPoint = gameState.bobbinPoints.find((point) => point.id === nextId);
+      const nextLabel = nextPoint ? ` · NEXT ${String(nextPoint.index + 1).padStart(2, "0")}` : "";
+      const correctLabel = objective.lastAttempt === "correct" ? "CORRECT · " : "";
+      hudElements.objectiveProgress.textContent =
+        `${correctLabel}${completed} / ${total}${nextLabel}`;
+    }
   }
 }
 

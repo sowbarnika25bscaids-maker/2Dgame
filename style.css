@@ -179,6 +179,24 @@ body {
   text-overflow: ellipsis;
 }
 
+.hud-objective-progress,
+.hud-pattern-sequence {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: clamp(9px, 0.72vw, 11px);
+  letter-spacing: 0.05em;
+}
+
+.hud-objective-progress {
+  color: var(--hud-text);
+}
+
+.hud-pattern-sequence {
+  color: var(--hud-text-muted);
+}
+
 .hud-timer {
   display: flex;
   flex-direction: column;
