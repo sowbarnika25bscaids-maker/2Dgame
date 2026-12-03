@@ -59,15 +59,44 @@ const GAME_CONFIG = {
   bobbinPointHitRadius: 12,
   windingMaxBoundaryRadius: 112,
   windingMinBoundaryRadius: 16,
+  levels: [
+    {
+      id: "level-01",
+      label: "LEVEL 01",
+      difficulty: "BEGINNER",
+      objectiveId: "beginner-seam",
+      timerSeconds: 120,
+      spoolCapacity: 200,
+      startingThread: 168
+    },
+    {
+      id: "level-02",
+      label: "LEVEL 02",
+      difficulty: "INTERMEDIATE",
+      objectiveId: "intermediate-seam",
+      timerSeconds: 105,
+      spoolCapacity: 160,
+      startingThread: 160
+    },
+    {
+      id: "level-03",
+      label: "LEVEL 03",
+      difficulty: "ADVANCED",
+      objectiveId: "advanced-seam",
+      timerSeconds: 90,
+      spoolCapacity: 120,
+      startingThread: 120
+    }
+  ],
   // Phase 16 ordered seam objectives; patterns reference stable bobbin point IDs.
   objectives: {
     enabled: true,
     feedbackDuration: 1.4,
-    initialObjectiveId: "standard-seam",
+    initialObjectiveId: "beginner-seam",
     patterns: [
       {
-        id: "standard-seam",
-        title: "WIND THE SEAM PATTERN",
+        id: "beginner-seam",
+        title: "BEGINNER SEAM PATTERN",
         requiredPattern: [
           "bobbin-pt-1",
           "bobbin-pt-2",
@@ -77,6 +106,38 @@ const GAME_CONFIG = {
           "bobbin-pt-6",
           "bobbin-pt-7",
           "bobbin-pt-8"
+        ]
+      },
+      {
+        id: "intermediate-seam",
+        title: "INTERMEDIATE SEAM PATTERN",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2"
+        ]
+      },
+      {
+        id: "advanced-seam",
+        title: "ADVANCED SEAM PATTERN",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4"
         ]
       }
     ]
@@ -173,6 +234,13 @@ const PALETTE = {
   waterDeep: "#030e17"
 };
 
+const GAME_LIFECYCLE_STATES = Object.freeze({
+  PLAYING: "PLAYING",
+  LEVEL_TRANSITION: "LEVEL_TRANSITION",
+  FAILED: "FAILED",
+  ALL_LEVELS_COMPLETED: "ALL_LEVELS_COMPLETED"
+});
+
 /* ==========================================================================
    2. Viewport & Game State
    ========================================================================== */
@@ -189,6 +257,7 @@ const viewport = {
 };
 
 const gameState = {
+  lifecycleState: GAME_LIFECYCLE_STATES.PLAYING,
   isRunning: false,
   lastTimestamp: 0,
   elapsedTime: 0,
@@ -219,11 +288,11 @@ const gameState = {
   bubbles: [],
   // Phase 2 placeholder HUD values (driven by gameplay in future phases)
   hud: {
-    levelText: "LEVEL 01",
+    levelText: GAME_CONFIG.levels[0].label,
     objectiveText: "COMPLETE THE THREAD PATTERN",
-    spoolRemaining: 168,
-    spoolCapacity: 200,
-    timerSeconds: 120,
+    spoolRemaining: GAME_CONFIG.levels[0].startingThread,
+    spoolCapacity: GAME_CONFIG.levels[0].spoolCapacity,
+    timerSeconds: GAME_CONFIG.levels[0].timerSeconds,
     tensionPercent: 38,
     tensionLabel: "NORMAL",
     fogVisibilityPercent: 92,
@@ -274,9 +343,9 @@ const gameState = {
     y: 444,
     radius: 34,
     width: 60,
-    remainingThread: 168,
-    maxThread: 200,
-    consumedThread: 32,
+    remainingThread: GAME_CONFIG.levels[0].startingThread,
+    maxThread: GAME_CONFIG.levels[0].spoolCapacity,
+    consumedThread: GAME_CONFIG.levels[0].spoolCapacity - GAME_CONFIG.levels[0].startingThread,
     isEmpty: false,
     collisionRadius: 42,
     threadExitPoint: {
@@ -330,6 +399,13 @@ const gameState = {
     startedAtElapsed: 0,
     threadUsed: 0,
     startedWithTimerSeconds: 0
+  },
+  // Phase 19 current level and deferred transition state
+  levelProgression: {
+    currentLevelIndex: 0,
+    currentLevelId: GAME_CONFIG.levels[0].id,
+    transitionPending: false,
+    allLevelsCompleted: false
   },
   // Phase 18 terminal failure state
   failure: {
@@ -421,7 +497,7 @@ function initGame() {
 
   initAmbientParticles();
   createBobbinInteractionPoints();
-  initObjectiveSystem();
+  initObjectiveSystem(GAME_CONFIG.levels[gameState.levelProgression.currentLevelIndex].objectiveId);
   initializeThread();
   initFog();
   initHud();
@@ -431,6 +507,7 @@ function initGame() {
   window.addEventListener("resize", resizeCanvas);
 
   // Start the main game loop
+  setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
   gameState.isRunning = true;
   gameState.lastTimestamp = 0;
   requestAnimationFrame(gameLoop);
@@ -594,8 +671,29 @@ function isInsideGameplayArea(x, y) {
   );
 }
 
+function isGameplayInputLocked() {
+  const progression = gameState.levelProgression;
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PLAYING) {
+    return true;
+  }
+
+  return (
+    gameState.failure.isFailed ||
+    gameState.objective.isComplete ||
+    progression.transitionPending ||
+    progression.allLevelsCompleted
+  );
+}
+
+function setGameLifecycleState(nextState) {
+  if (!Object.values(GAME_LIFECYCLE_STATES).includes(nextState)) {
+    throw new Error(`Invalid game lifecycle state: ${nextState}`);
+  }
+  gameState.lifecycleState = nextState;
+}
+
 function handleCanvasMouseMove(event) {
-  if (gameState.failure.isFailed) {
+  if (isGameplayInputLocked()) {
     return;
   }
 
@@ -632,7 +730,7 @@ function handleCanvasMouseMove(event) {
 }
 
 function handleCanvasMouseDown(event) {
-  if (gameState.failure.isFailed) {
+  if (isGameplayInputLocked()) {
     return;
   }
 
@@ -686,6 +784,11 @@ function handleCanvasMouseDown(event) {
     setInteractionStatus("SPOOL EMPTY", "amber");
     return;
   }
+  if (startResult === "level-complete") {
+    interaction.isMouseDown = false;
+    interaction.statusHoldTimer = 0;
+    return;
+  }
 
   interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
   if (!collision.hoveredPoint) {
@@ -716,6 +819,10 @@ function handleCanvasMouseUp(event) {
     return;
   }
 
+  if (isGameplayInputLocked()) {
+    return;
+  }
+
   if (interaction.statusHoldTimer <= 0) {
     applyIdleInteractionStatus();
   }
@@ -738,6 +845,10 @@ function handleWindowMouseUp() {
     return;
   }
 
+  if (isGameplayInputLocked()) {
+    return;
+  }
+
   if (interaction.statusHoldTimer <= 0) {
     applyIdleInteractionStatus();
   }
@@ -749,6 +860,16 @@ function handleCanvasMouseLeave() {
     interaction.isInside = false;
     interaction.isMouseDown = false;
     updateCanvasCursorVisibility(false);
+    return;
+  }
+
+  if (isGameplayInputLocked()) {
+    interaction.isInside = false;
+    interaction.isMouseDown = false;
+    updateCanvasCursorVisibility(false);
+    if (gameState.winding.isWinding) {
+      stopWinding();
+    }
     return;
   }
 
@@ -846,12 +967,12 @@ function createBobbinInteractionPoints() {
 /**
  * Loads the configured seam objective and validates its point references.
  */
-function initObjectiveSystem() {
+function initObjectiveSystem(objectiveId = GAME_CONFIG.objectives.initialObjectiveId) {
   const cfg = GAME_CONFIG.objectives;
   const objective = gameState.objective;
-  const definition = cfg.patterns.find((pattern) => pattern.id === cfg.initialObjectiveId);
+  const definition = cfg.patterns.find((pattern) => pattern.id === objectiveId);
   if (!definition || !Array.isArray(definition.requiredPattern) || definition.requiredPattern.length === 0) {
-    throw new Error(`Invalid initial seam objective: ${cfg.initialObjectiveId}`);
+    throw new Error(`Invalid seam objective: ${objectiveId}`);
   }
 
   const pointIds = new Set(gameState.bobbinPoints.map((point) => point.id));
@@ -1011,7 +1132,7 @@ function clearBobbinSelection() {
  */
 function startWinding(startPoint) {
   if (
-    gameState.failure.isFailed ||
+    isGameplayInputLocked() ||
     !startPoint ||
     !startPoint.active ||
     gameState.spool.isEmpty ||
@@ -1038,6 +1159,12 @@ function startWinding(startPoint) {
     });
     winding.currentPointIndex = startPoint.index;
     recordObjectivePoint(startPoint);
+    if (gameState.levelProgression.transitionPending) {
+      selectBobbinPoint(startPoint);
+      updateThreadPath();
+      setInteractionStatus("LEVEL COMPLETE", "teal");
+      return "level-complete";
+    }
   } else if (startPoint.index === winding.currentPointIndex) {
     // Resuming cleanly from the current wound thread end point
     winding.currentPointIndex = startPoint.index;
@@ -1062,6 +1189,14 @@ function startWinding(startPoint) {
       winding.previewPoint = null;
       return "spool-empty";
     }
+    if (gameState.levelProgression.transitionPending) {
+      winding.lastDirection = stepDir;
+      winding.direction = null;
+      winding.hasAdvancedThisDrag = false;
+      winding.previewPoint = null;
+      setInteractionStatus("LEVEL COMPLETE", "teal");
+      return "level-complete";
+    }
   }
 
   winding.isWinding = true;
@@ -1079,7 +1214,7 @@ function startWinding(startPoint) {
  */
 function updateWinding(mouseX, mouseY) {
   const winding = gameState.winding;
-  if (gameState.failure.isFailed || !winding.isWinding || gameState.spool.isEmpty) {
+  if (isGameplayInputLocked() || !winding.isWinding || gameState.spool.isEmpty) {
     return;
   }
 
@@ -1107,6 +1242,13 @@ function updateWinding(mouseX, mouseY) {
 
     for (let i = 0; i < validation.nextPoints.length; i++) {
       if (!addThreadPathPoint(validation.nextPoints[i])) {
+        return;
+      }
+      if (gameState.levelProgression.transitionPending) {
+        stopWinding();
+        if (!gameState.spool.isEmpty) {
+          setInteractionStatus("LEVEL COMPLETE", "teal");
+        }
         return;
       }
       if (gameState.spool.isEmpty) {
@@ -1146,6 +1288,12 @@ function stopWinding() {
   if (gameState.spool.isEmpty) {
     gameState.interaction.statusHoldTimer = 0;
     setInteractionStatus("SPOOL EMPTY", "amber");
+    return;
+  }
+
+  if (gameState.levelProgression.transitionPending) {
+    gameState.interaction.statusHoldTimer = 0;
+    setInteractionStatus("LEVEL COMPLETE", "teal");
     return;
   }
 
@@ -1233,7 +1381,7 @@ function consumeSpoolThread(amount) {
  * and consumes the newly added arc segment from the spool.
  */
 function addThreadPathPoint(point) {
-  if (gameState.failure.isFailed || gameState.spool.isEmpty) {
+  if (isGameplayInputLocked() || gameState.spool.isEmpty) {
     return false;
   }
   if (getIncorrectObjectivePoint([point])) {
@@ -1325,6 +1473,24 @@ function isIncorrectObjectiveFeedbackActive() {
   return objective.lastAttempt === "incorrect" && objective.feedbackTimer > 0;
 }
 
+function getLevelScoreEventKey(eventKey) {
+  return `${gameState.levelProgression.currentLevelId}:${eventKey}`;
+}
+
+function queueLevelTransition() {
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.PLAYING &&
+    gameState.objective.isComplete &&
+    !gameState.failure.isFailed &&
+    !progression.transitionPending &&
+    !progression.allLevelsCompleted
+  ) {
+    progression.transitionPending = true;
+    setGameLifecycleState(GAME_LIFECYCLE_STATES.LEVEL_TRANSITION);
+  }
+}
+
 /**
  * Records a point already accepted by the winding path against the next
  * required seam position. This never changes winding validation or consumption.
@@ -1352,7 +1518,9 @@ function recordObjectivePoint(point, consumedThread = 0) {
 
   if (gameState.tension.current >= GAME_CONFIG.tension.highMin) {
     awardScoreOnce(
-      `${objective.currentObjectiveId}:wound:${gameState.winding.woundPoints.length - 1}:excessive-tension`,
+      getLevelScoreEventKey(
+        `${objective.currentObjectiveId}:wound:${gameState.winding.woundPoints.length - 1}:excessive-tension`
+      ),
       -GAME_CONFIG.scoring.excessiveTensionPenalty,
       "excessive-tension"
     );
@@ -1366,7 +1534,9 @@ function recordObjectivePoint(point, consumedThread = 0) {
     position: position,
     pointId: point.id
   });
-  const scoreEventKey = `${objective.currentObjectiveId}:position:${position}`;
+  const scoreEventKey = getLevelScoreEventKey(
+    `${objective.currentObjectiveId}:position:${position}`
+  );
   awardScoreOnce(
     scoreEventKey,
     GAME_CONFIG.scoring.correctPositionPoints,
@@ -1388,6 +1558,7 @@ function recordObjectivePoint(point, consumedThread = 0) {
 
   if (objective.isComplete) {
     awardObjectiveCompletion(objective);
+    queueLevelTransition();
   }
 
   updateObjectiveHud();
@@ -1409,7 +1580,7 @@ function isNormalScoringTension() {
 function awardObjectiveCompletion(objective) {
   const cfg = GAME_CONFIG.scoring;
   awardScoreOnce(
-    `${objective.currentObjectiveId}:completion`,
+    getLevelScoreEventKey(`${objective.currentObjectiveId}:completion`),
     cfg.completionBonus,
     "objective-completion"
   );
@@ -1418,7 +1589,7 @@ function awardObjectiveCompletion(objective) {
   const efficientLimit = expectedThread * (1 + cfg.maxExtraThreadRatio);
   if (objective.threadUsed <= efficientLimit) {
     awardScoreOnce(
-      `${objective.currentObjectiveId}:efficiency`,
+      getLevelScoreEventKey(`${objective.currentObjectiveId}:efficiency`),
       cfg.efficientThreadBonus,
       "thread-efficiency"
     );
@@ -1432,7 +1603,7 @@ function awardObjectiveCompletion(objective) {
     gameState.hud.timerSeconds > 0
   ) {
     awardScoreOnce(
-      `${objective.currentObjectiveId}:time`,
+      getLevelScoreEventKey(`${objective.currentObjectiveId}:time`),
       cfg.timeBonus,
       "time-bonus"
     );
@@ -1463,7 +1634,10 @@ function getRequiredPatternThreadLength(pattern) {
 function adjustScore(amount, reason) {
   const cfg = GAME_CONFIG.scoring;
   const score = gameState.score;
-  if (gameState.failure.isFailed) {
+  if (
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.FAILED ||
+    gameState.failure.isFailed
+  ) {
     return false;
   }
 
@@ -1689,13 +1863,19 @@ function gameLoop(timestamp) {
  * @param {number} dt - Elapsed time since last frame in seconds.
  */
 function update(dt) {
-  if (gameState.failure.isFailed) {
+  if (
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.FAILED ||
+    gameState.failure.isFailed
+  ) {
     return;
   }
 
   gameState.elapsedTime += dt;
   updateCycleTimer(dt);
   if (updateFailureState()) {
+    return;
+  }
+  if (processPendingLevelTransition()) {
     return;
   }
 
@@ -1740,6 +1920,7 @@ function update(dt) {
 function updateCycleTimer(dt) {
   const hud = gameState.hud;
   if (
+    gameState.levelProgression.allLevelsCompleted ||
     !gameState.isRunning ||
     !Number.isFinite(dt) ||
     dt <= 0 ||
@@ -1768,6 +1949,7 @@ function updateCycleTimer(dt) {
  */
 function updateFailureState() {
   if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PLAYING ||
     gameState.failure.hasTriggered ||
     gameState.failure.isFailed ||
     gameState.objective.isComplete
@@ -1793,6 +1975,7 @@ function updateFailureState() {
 function triggerFailure(reason) {
   const failure = gameState.failure;
   if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PLAYING ||
     failure.hasTriggered ||
     failure.isFailed ||
     gameState.objective.isComplete
@@ -1803,6 +1986,7 @@ function triggerFailure(reason) {
   failure.hasTriggered = true;
   failure.isFailed = true;
   failure.reason = reason;
+  setGameLifecycleState(GAME_LIFECYCLE_STATES.FAILED);
 
   const winding = gameState.winding;
   winding.isWinding = false;
@@ -1817,6 +2001,114 @@ function triggerFailure(reason) {
 
   updateThreadPath();
   setInteractionStatus(reason, "amber");
+  return true;
+}
+
+/**
+ * Applies a queued level change only after winding and pointer input have ended.
+ * @returns {boolean} True if a transition was completed this frame.
+ */
+function processPendingLevelTransition() {
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.LEVEL_TRANSITION ||
+    !progression.transitionPending ||
+    gameState.failure.isFailed ||
+    !gameState.objective.isComplete ||
+    gameState.winding.isWinding ||
+    gameState.interaction.isMouseDown
+  ) {
+    return false;
+  }
+
+  const nextLevelIndex = progression.currentLevelIndex + 1;
+  if (nextLevelIndex >= GAME_CONFIG.levels.length) {
+    progression.transitionPending = false;
+    progression.allLevelsCompleted = true;
+    setGameLifecycleState(GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED);
+    gameState.interaction.state = "ALL_LEVELS_COMPLETED";
+    setInteractionStatus("ALL LEVELS COMPLETE", "teal");
+    return true;
+  }
+
+  return initializeNextLevel(nextLevelIndex);
+}
+
+/**
+ * Loads a level after successful completion without resetting global systems.
+ * @param {number} levelIndex
+ */
+function initializeNextLevel(levelIndex) {
+  const level = GAME_CONFIG.levels[levelIndex];
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.LEVEL_TRANSITION ||
+    gameState.failure.isFailed ||
+    !gameState.objective.isComplete ||
+    !progression.transitionPending ||
+    gameState.winding.isWinding ||
+    gameState.interaction.isMouseDown
+  ) {
+    return false;
+  }
+
+  if (
+    !level ||
+    !Number.isFinite(level.timerSeconds) ||
+    level.timerSeconds <= 0 ||
+    !Number.isFinite(level.spoolCapacity) ||
+    level.spoolCapacity <= 0 ||
+    !Number.isFinite(level.startingThread) ||
+    level.startingThread <= 0 ||
+    level.startingThread > level.spoolCapacity
+  ) {
+    throw new Error(`Invalid level configuration at index ${levelIndex}.`);
+  }
+
+  progression.currentLevelIndex = levelIndex;
+  progression.currentLevelId = level.id;
+  progression.transitionPending = false;
+
+  gameState.hud.levelText = level.label;
+  gameState.hud.timerSeconds = level.timerSeconds;
+
+  const spool = gameState.spool;
+  spool.maxThread = level.spoolCapacity;
+  spool.remainingThread = level.startingThread;
+  spool.consumedThread = level.spoolCapacity - level.startingThread;
+  spool.isEmpty = false;
+  gameState.hud.spoolRemaining = spool.remainingThread;
+  gameState.hud.spoolCapacity = spool.maxThread;
+
+  initObjectiveSystem(level.objectiveId);
+
+  const winding = gameState.winding;
+  winding.isWinding = false;
+  winding.direction = null;
+  winding.lastDirection = null;
+  winding.currentPointIndex = null;
+  winding.woundPoints = [];
+  winding.hasAdvancedThisDrag = false;
+  winding.previewPoint = null;
+
+  const interaction = gameState.interaction;
+  interaction.isInside = false;
+  interaction.isMouseDown = false;
+  interaction.state = "READY";
+  interaction.lastClickX = null;
+  interaction.lastClickY = null;
+  interaction.lastClickTime = null;
+  interaction.clickPulses = [];
+  interaction.statusHoldTimer = 0;
+  clearBobbinSelection();
+  updateBobbinInteraction();
+
+  gameState.thread.targetPointId = "bobbin-pt-8";
+  updateThreadPath();
+
+  setInteractionStatus("READY TO WIND", "teal");
+  syncHudDisplay();
+  setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
   return true;
 }
 
