@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 13
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 14
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -9,8 +9,8 @@
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
-     7. Update Logic, Turbine Torque/Rotation & Thread Tension (Phases 9, 11, 12)
-     8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing (Phase 13)
+     7. Update Logic, Turbine Torque/Rotation, Tension & Fog (Phases 9, 11, 12, 14)
+     8. Render Pipeline, Environment, Turbine, Bobbin, Thread, Fog & Cursor Drawing (Phase 14)
      9. HUD Display Synchronization
     10. Bootstrapping
    ========================================================================== */
@@ -82,6 +82,25 @@ const GAME_CONFIG = {
     backspinVibAmp: 2.8,
     backspinVibFreq: 28,
     vibSmoothingRate: 8.0
+  },
+  // Phase 14 drifting industrial fog system settings
+  fog: {
+    enabled: true,
+    baseOpacity: 0.08,
+    minOpacity: 0.06,
+    maxOpacity: 0.45,
+    opacitySmoothingRate: 2.5,
+    driftSpeed: 18,
+    minSpeed: 0,
+    maxSpeed: 80,
+    densityPulseRate: 0.14,
+    bandCount: 7,
+    topFadeY: 96,
+    bottomFadeY: 616,
+    interactionClearRadius: 110,
+    targetFadeStartDist: 34,
+    targetFadeFullDist: 92,
+    minTargetVisibility: 0.22
   }
 };
 
@@ -250,6 +269,20 @@ const gameState = {
     pathLength: 0,
     invalidPullPenalty: 0,
     invalidPenaltyCooldown: 0
+  },
+  // Phase 14 drifting industrial fog state (synchronized with HUD)
+  fog: {
+    enabled: true,
+    opacity: 0.08,
+    targetOpacity: 0.08,
+    manualOpacity: null,
+    speed: 18,
+    speedMultiplier: 1.0,
+    scrollOffset: 0,
+    driftPhase: 0,
+    visibilityPercent: 92,
+    label: "CLEAR",
+    layers: []
   }
 };
 
@@ -263,8 +296,11 @@ const hudElements = {
   tensionMarker: null,
   lastRenderedTensionPercent: null,
   lastRenderedTensionLabel: null,
+  fogTrack: null,
   fogValue: null,
   fogFill: null,
+  lastRenderedFogPercent: null,
+  lastRenderedFogLabel: null,
   spoolTrack: null,
   spoolValue: null,
   spoolFill: null,
@@ -299,6 +335,7 @@ function initGame() {
   initAmbientParticles();
   createBobbinInteractionPoints();
   initializeThread();
+  initFog();
   initHud();
   resizeCanvas();
   initInteraction();
@@ -1211,6 +1248,7 @@ function update(dt) {
   updateTension(dt);
   updateThreadDynamicVisuals(dt);
   updateThreadPath();
+  updateFog(dt);
 }
 
 /* --- 7.0 Phase 11 & Phase 12: Turbine Torque & Rotation ----------------- */
@@ -1475,6 +1513,257 @@ function updateTension(dt) {
   updateTensionHud();
 }
 
+/* --- 7.2 Phase 14: Drifting Fog System ---------------------------------- */
+
+function clampFogOpacity(value) {
+  const cfg = GAME_CONFIG.fog;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return cfg.baseOpacity;
+  }
+  return Math.max(cfg.minOpacity, Math.min(cfg.maxOpacity, value));
+}
+
+function classifyFogVisibility(visibilityPercent) {
+  if (visibilityPercent >= 78) {
+    return "CLEAR";
+  }
+  if (visibilityPercent >= 62) {
+    return "MISTY";
+  }
+  return "DENSE";
+}
+
+/**
+ * Initializes drifting industrial fog plumes inside logical canvas bounds.
+ */
+function initFog() {
+  const cfg = GAME_CONFIG.fog;
+  const fog = gameState.fog;
+  const w = GAME_CONFIG.logicalWidth;
+  const spanY = cfg.bottomFadeY - cfg.topFadeY;
+  const baseRatio =
+    (cfg.baseOpacity - cfg.minOpacity) / Math.max(0.01, cfg.maxOpacity - cfg.minOpacity);
+  const clampedRatio = Math.max(0, Math.min(1, baseRatio));
+
+  fog.enabled = cfg.enabled;
+  fog.opacity = clampFogOpacity(cfg.baseOpacity);
+  fog.targetOpacity = fog.opacity;
+  fog.manualOpacity = null;
+  fog.speed = cfg.driftSpeed;
+  fog.speedMultiplier = 1.0;
+  fog.scrollOffset = 0;
+  fog.driftPhase = Math.acos(1 - 2 * clampedRatio);
+  fog.visibilityPercent = Math.round((1 - fog.opacity) * 100);
+  fog.label = classifyFogVisibility(fog.visibilityPercent);
+
+  const tintPalette = [
+    [48, 92, 110],
+    [34, 72, 88],
+    [68, 118, 134],
+    [42, 84, 102]
+  ];
+
+  fog.layers = [];
+  for (let i = 0; i < cfg.bandCount; i++) {
+    const t = (i + 0.5) / cfg.bandCount;
+    const baseY = cfg.topFadeY + 34 + t * (spanY - 68);
+    const tint = tintPalette[i % tintPalette.length];
+    fog.layers.push({
+      x: ((i / cfg.bandCount) * w + (i % 2 === 0 ? 40 : 120)) % w,
+      baseY: baseY,
+      y: baseY,
+      rx: 220 + ((i * 37) % 115),
+      ry: 52 + ((i * 19) % 34),
+      speedFactor: 0.65 + ((i * 23) % 60) / 100,
+      alphaWeight: 0.62 + ((i * 17) % 36) / 100,
+      phase: i * 1.15,
+      verticalAmp: 8 + (i % 3) * 4,
+      verticalFreq: 0.28 + (i % 4) * 0.08,
+      tint: tint
+    });
+  }
+}
+
+/**
+ * Sets a manually overridden fog opacity within [minOpacity, maxOpacity],
+ * or passes null to resume organic smooth oscillation.
+ */
+function setFogOpacity(opacity) {
+  if (opacity === null) {
+    gameState.fog.manualOpacity = null;
+    return true;
+  }
+  if (typeof opacity !== "number" || !Number.isFinite(opacity)) {
+    return false;
+  }
+  gameState.fog.manualOpacity = clampFogOpacity(opacity);
+  return true;
+}
+
+/**
+ * Sets drifting fog horizontal speed (logical pixels/sec), clamped cleanly.
+ */
+function setFogSpeed(speed) {
+  if (typeof speed !== "number" || !Number.isFinite(speed)) {
+    return false;
+  }
+  const cfg = GAME_CONFIG.fog;
+  gameState.fog.speed = Math.max(cfg.minSpeed, Math.min(cfg.maxSpeed, speed));
+  return true;
+}
+
+/**
+ * Returns the player's current interaction focal coordinates used to keep
+ * nearby controls readable while fog obscures distant target indicators.
+ */
+function getFogInteractionFocus() {
+  const interaction = gameState.interaction;
+  const winding = gameState.winding;
+
+  if (winding.isWinding && winding.previewPoint) {
+    return { x: winding.previewPoint.x, y: winding.previewPoint.y };
+  }
+
+  if (interaction.isInside) {
+    return { x: interaction.mouseX, y: interaction.mouseY };
+  }
+
+  const endPt = getThreadEndPoint();
+  return { x: endPt.x, y: endPt.y };
+}
+
+/**
+ * Evaluates local mist plume concentration at logical coordinates (x, y) in [0, 1].
+ */
+function getLocalFogLayerStrength(x, y) {
+  const layers = gameState.fog.layers;
+  const w = GAME_CONFIG.logicalWidth;
+  if (!layers || layers.length === 0) {
+    return 0;
+  }
+
+  let total = 0;
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    let dx = Math.abs(x - layer.x);
+    if (dx > w * 0.5) {
+      dx = w - dx;
+    }
+    const nx = dx / Math.max(1, layer.rx);
+    const ny = (y - layer.y) / Math.max(1, layer.ry);
+    const d2 = nx * nx + ny * ny;
+    if (d2 < 1) {
+      total += (1 - d2) * layer.alphaWeight;
+    }
+  }
+
+  return Math.max(0, Math.min(1, total * 0.65));
+}
+
+/**
+ * Computes visual visibility [minTargetVisibility..1] for a bobbin target marker.
+ * Nearby or actively hovered/selected targets stay clear; distant indicators
+ * gradually dim as fog thickens or mist banks drift across them.
+ */
+function getTargetIndicatorVisibility(point) {
+  if (!point) {
+    return 1;
+  }
+
+  const cfg = GAME_CONFIG.fog;
+  const fog = gameState.fog;
+  if (!cfg.enabled || !fog.enabled || fog.opacity <= 0) {
+    return 1;
+  }
+
+  if (point.hovered || point.selected) {
+    return 1;
+  }
+
+  const focus = getFogInteractionFocus();
+  const dist = Math.hypot(point.x - focus.x, point.y - focus.y);
+  const span = Math.max(1, cfg.targetFadeFullDist - cfg.targetFadeStartDist);
+  const distanceFactor = Math.max(
+    0,
+    Math.min(1, (dist - cfg.targetFadeStartDist) / span)
+  );
+
+  const globalRatio = Math.max(
+    0,
+    Math.min(1, (fog.opacity - cfg.minOpacity * 0.5) / Math.max(0.01, cfg.maxOpacity))
+  );
+  const localDensity = getLocalFogLayerStrength(point.x, point.y);
+  const localWeight = localDensity * (fog.opacity / Math.max(0.01, cfg.maxOpacity));
+  const combinedDensity = Math.max(
+    0,
+    Math.min(1, globalRatio * 0.72 + localWeight * 0.45)
+  );
+
+  const maxReduction = 1 - cfg.minTargetVisibility;
+  const reduction = distanceFactor * combinedDensity * maxReduction;
+  return Math.max(cfg.minTargetVisibility, Math.min(1, 1 - reduction));
+}
+
+/**
+ * Advances drifting fog plumes and modulates fog opacity smoothly with dt.
+ */
+function updateFog(dt) {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const cfg = GAME_CONFIG.fog;
+  const fog = gameState.fog;
+  if (!cfg.enabled || !fog.enabled) {
+    return;
+  }
+
+  const w = GAME_CONFIG.logicalWidth;
+  const twoPi = Math.PI * 2;
+  fog.driftPhase = (fog.driftPhase + cfg.densityPulseRate * dt) % twoPi;
+
+  if (fog.manualOpacity !== null && Number.isFinite(fog.manualOpacity)) {
+    fog.targetOpacity = clampFogOpacity(fog.manualOpacity);
+  } else {
+    const wave = 0.5 - 0.5 * Math.cos(fog.driftPhase);
+    fog.targetOpacity = clampFogOpacity(
+      cfg.minOpacity + (cfg.maxOpacity - cfg.minOpacity) * wave
+    );
+  }
+
+  const blend = 1 - Math.exp(-cfg.opacitySmoothingRate * dt);
+  fog.opacity = clampFogOpacity(
+    fog.opacity + (fog.targetOpacity - fog.opacity) * blend
+  );
+
+  const safeSpeed = Number.isFinite(fog.speed) ? fog.speed : cfg.driftSpeed;
+  const safeMult = Number.isFinite(fog.speedMultiplier) ? fog.speedMultiplier : 1;
+  const effectiveSpeed = Math.max(
+    cfg.minSpeed,
+    Math.min(cfg.maxSpeed, safeSpeed * safeMult)
+  );
+  fog.scrollOffset = (((fog.scrollOffset + effectiveSpeed * dt) % w) + w) % w;
+
+  for (let i = 0; i < fog.layers.length; i++) {
+    const layer = fog.layers[i];
+    layer.x = (((layer.x + effectiveSpeed * layer.speedFactor * dt) % w) + w) % w;
+    const bob = Math.sin(gameState.elapsedTime * layer.verticalFreq + layer.phase) * layer.verticalAmp;
+    layer.y = Math.max(cfg.topFadeY + 12, Math.min(cfg.bottomFadeY - 12, layer.baseY + bob));
+  }
+
+  const visibilityPercent = Math.max(
+    0,
+    Math.min(100, Math.round((1 - fog.opacity) * 100))
+  );
+  const label = classifyFogVisibility(visibilityPercent);
+  fog.visibilityPercent = visibilityPercent;
+  fog.label = label;
+  gameState.hud.fogVisibilityPercent = visibilityPercent;
+  gameState.hud.fogLabel = label;
+
+  updateFogHud();
+}
+
 /**
  * Updates click feedback pulses and non-intrusive HUD status cooldown.
  */
@@ -1530,6 +1819,7 @@ function render() {
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
   drawAtmosphere(ctx);
+  drawDriftingFog(ctx);
   drawClickPulses(ctx);
   drawCustomCursor(ctx);
 
@@ -2905,11 +3195,12 @@ function drawBobbinInteractionPoints(ctx) {
   for (let i = 0; i < points.length; i++) {
     const point = points[i];
     const pulse = 0.5 + 0.5 * Math.sin(t * 3.0 + point.index * 0.78);
+    const visibility = getTargetIndicatorVisibility(point);
 
     if (!point.active) {
       ctx.beginPath();
       ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(103, 137, 163, 0.35)";
+      ctx.fillStyle = `rgba(103, 137, 163, ${(0.35 * visibility).toFixed(3)})`;
       ctx.fill();
       continue;
     }
@@ -2919,12 +3210,15 @@ function drawBobbinInteractionPoints(ctx) {
       continue;
     }
 
-    // Normal state: small glowing outer ring + cyan circular marker
+    // Normal state: small glowing outer ring + cyan circular marker dimmed by fog distance
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 7.5 + pulse * 1.3, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(45, 179, 196, ${0.32 + pulse * 0.2})`;
+    ctx.arc(point.x, point.y, 7.5 + pulse * 1.3 * visibility, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(45, 179, 196, ${((0.32 + pulse * 0.2) * visibility).toFixed(3)})`;
     ctx.lineWidth = 1.2;
     ctx.stroke();
+
+    ctx.save();
+    ctx.globalAlpha = visibility;
 
     ctx.beginPath();
     ctx.arc(point.x, point.y, 4.2, 0, Math.PI * 2);
@@ -2935,6 +3229,8 @@ function drawBobbinInteractionPoints(ctx) {
     ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.tealBright;
     ctx.fill();
+
+    ctx.restore();
   }
 
   ctx.restore();
@@ -3538,6 +3834,83 @@ function drawAtmosphere(ctx) {
   ctx.fillRect(0, 0, w, h);
 }
 
+/**
+ * Draws lightweight drifting industrial mist layers within the logical
+ * canvas boundaries while keeping HUD bands and player focus readable.
+ */
+function drawDriftingFog(ctx) {
+  const cfg = GAME_CONFIG.fog;
+  const fog = gameState.fog;
+  if (!cfg.enabled || !fog.enabled || fog.opacity <= 0) {
+    return;
+  }
+
+  const w = GAME_CONFIG.logicalWidth;
+  const h = GAME_CONFIG.logicalHeight;
+  const focus = getFogInteractionFocus();
+
+  ctx.save();
+
+  // Gentle vertical-feathered ambient industrial haze avoiding HUD top/bottom bands
+  const veilAlpha = fog.opacity * 0.24;
+  if (veilAlpha > 0.002) {
+    const ambientVeil = ctx.createLinearGradient(0, cfg.topFadeY - 18, 0, cfg.bottomFadeY + 18);
+    ambientVeil.addColorStop(0, "rgba(22, 54, 68, 0)");
+    ambientVeil.addColorStop(0.22, `rgba(26, 62, 78, ${(veilAlpha * 0.75).toFixed(3)})`);
+    ambientVeil.addColorStop(0.68, `rgba(34, 78, 96, ${veilAlpha.toFixed(3)})`);
+    ambientVeil.addColorStop(1, "rgba(18, 46, 58, 0)");
+    ctx.fillStyle = ambientVeil;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Drifting elliptical mist plumes with seamless horizontal wraparound inside clip bounds
+  for (let i = 0; i < fog.layers.length; i++) {
+    const layer = fog.layers[i];
+    const [r, g, b] = layer.tint;
+    const offsets = [0];
+    if (layer.x - layer.rx < 0) {
+      offsets.push(w);
+    }
+    if (layer.x + layer.rx > w) {
+      offsets.push(-w);
+    }
+
+    for (let j = 0; j < offsets.length; j++) {
+      const drawX = layer.x + offsets[j];
+      const focusDistance = Math.hypot(drawX - focus.x, layer.y - focus.y);
+      const clearRadius = Math.max(1, cfg.interactionClearRadius);
+      const clearProgress = Math.max(0, Math.min(1, (focusDistance - clearRadius) / clearRadius));
+      const easedClearance = clearProgress * clearProgress * (3 - 2 * clearProgress);
+      const focusClearance = 0.25 + 0.75 * easedClearance;
+
+      const peakAlpha = Math.min(
+        0.26,
+        fog.opacity * layer.alphaWeight * 0.44 * focusClearance
+      );
+      if (peakAlpha <= 0.002) {
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(drawX, layer.y);
+      ctx.scale(layer.rx, layer.ry);
+
+      const plumeGrad = ctx.createRadialGradient(0, 0, 0.06, 0, 0, 1);
+      plumeGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${peakAlpha.toFixed(3)})`);
+      plumeGrad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${(peakAlpha * 0.48).toFixed(3)})`);
+      plumeGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
+      ctx.fillStyle = plumeGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
 /* --- 8.8 Phase 3 Click Pulse & Custom Cursor ---------------------------- */
 
 function drawClickPulses(ctx) {
@@ -3643,6 +4016,7 @@ function initHud() {
   hudElements.tensionValue = document.getElementById("hudTensionValue");
   hudElements.tensionFill = document.getElementById("hudTensionFill");
   hudElements.tensionMarker = document.getElementById("hudTensionMarker");
+  hudElements.fogTrack = document.getElementById("hudFogTrack");
   hudElements.fogValue = document.getElementById("hudFogValue");
   hudElements.fogFill = document.getElementById("hudFogFill");
   hudElements.spoolTrack = document.getElementById("hudSpoolTrack");
@@ -3750,6 +4124,35 @@ function setInteractionStatus(message, ledTone) {
 }
 
 /**
+ * Updates the fog visibility HUD readout, bar width, and aria-valuenow
+ * only when the displayed percentage or label changes.
+ */
+function updateFogHud() {
+  const fogPct = Math.max(0, Math.min(100, Math.round(gameState.hud.fogVisibilityPercent)));
+  const label = gameState.hud.fogLabel;
+
+  if (
+    hudElements.lastRenderedFogPercent === fogPct &&
+    hudElements.lastRenderedFogLabel === label
+  ) {
+    return;
+  }
+
+  hudElements.lastRenderedFogPercent = fogPct;
+  hudElements.lastRenderedFogLabel = label;
+
+  if (hudElements.fogValue) {
+    hudElements.fogValue.textContent = `${fogPct}% · ${label}`;
+  }
+  if (hudElements.fogFill) {
+    hudElements.fogFill.style.width = `${fogPct}%`;
+  }
+  if (hudElements.fogTrack) {
+    hudElements.fogTrack.setAttribute("aria-valuenow", String(fogPct));
+  }
+}
+
+/**
  * Updates HUD element text and bar widths from gameState.hud.
  */
 function syncHudDisplay() {
@@ -3771,13 +4174,9 @@ function syncHudDisplay() {
   hudElements.lastRenderedTensionLabel = null;
   updateTensionHud();
 
-  const fogPct = Math.max(0, Math.min(100, hud.fogVisibilityPercent));
-  if (hudElements.fogValue) {
-    hudElements.fogValue.textContent = `${fogPct}% · ${hud.fogLabel}`;
-  }
-  if (hudElements.fogFill) {
-    hudElements.fogFill.style.width = `${fogPct}%`;
-  }
+  hudElements.lastRenderedFogPercent = null;
+  hudElements.lastRenderedFogLabel = null;
+  updateFogHud();
 
   hudElements.lastRenderedSpoolRemaining = null;
   hudElements.lastRenderedSpoolEmpty = null;
