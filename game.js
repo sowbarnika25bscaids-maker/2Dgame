@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 5
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 6
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -7,7 +7,7 @@
      2. Viewport, Game State, Bobbin & Spool Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
-     5. Player Interaction & Mouse Tracking (Phase 3)
+     5. Player Interaction, Mouse Tracking & Bobbin Collision (Phase 3 & 6)
      6. Main Game Loop & Delta Time
      7. Update Logic
      8. Render Pipeline, Environment, Turbine, Bobbin & Cursor Drawing
@@ -34,7 +34,10 @@ const GAME_CONFIG = {
   bubbleCount: 18,
   clickPulseDuration: 0.45, // Short-lived click pulse duration (seconds)
   clickPulseMaxRadius: 34,
-  statusHoldDuration: 1.25 // Hold "CLICK REGISTERED" briefly before returning
+  statusHoldDuration: 1.25, // Hold transient status messages briefly before returning
+  bobbinPointCount: 8,
+  bobbinPointOrbitRadius: 46,
+  bobbinPointHitRadius: 12
 };
 
 const PALETTE = {
@@ -118,7 +121,7 @@ const gameState = {
     drumRadius: 27,
     width: 132,
     rotation: 0,
-    collisionRadius: 56,
+    collisionRadius: 64,
     interactionPoints: {
       center: { x: 640, y: 512 },
       leftAnchor: { x: 586, y: 512 },
@@ -126,6 +129,13 @@ const gameState = {
       topAttach: { x: 640, y: 485 },
       bottomAttach: { x: 640, y: 539 }
     }
+  },
+  // Phase 6 reusable bobbin interaction points & collision state
+  bobbinPoints: [],
+  bobbinCollision: {
+    isInsideBoundary: false,
+    hoveredPointId: null,
+    selectedPointId: null
   },
   spool: {
     x: 382,
@@ -180,6 +190,7 @@ function initGame() {
   viewport.ctx = ctx;
 
   initAmbientParticles();
+  createBobbinInteractionPoints();
   initHud();
   resizeCanvas();
   initInteraction();
@@ -359,20 +370,20 @@ function handleCanvasMouseMove(event) {
   updateCanvasCursorVisibility(inside);
 
   if (!inside) {
+    updateBobbinInteraction();
     if (!interaction.isMouseDown && interaction.statusHoldTimer <= 0) {
-      interaction.state = "READY";
-      setInteractionStatus("READY", "teal");
+      applyIdleInteractionStatus();
     }
     return;
   }
 
   interaction.mouseX = pos.x;
   interaction.mouseY = pos.y;
+  updateBobbinInteraction();
 
-  // Update status gently when entering or when idle (without spamming every move)
+  // Update status gently when entering or moving (without spamming every move)
   if (interaction.statusHoldTimer <= 0 && !interaction.isMouseDown) {
-    interaction.state = "MOUSE_DETECTED";
-    setInteractionStatus("MOUSE DETECTED", "teal");
+    applyIdleInteractionStatus();
   }
 }
 
@@ -401,7 +412,15 @@ function handleCanvasMouseDown(event) {
 
   updateCanvasCursorVisibility(true);
   spawnClickPulse(pos.x, pos.y);
-  setInteractionStatus("CLICK REGISTERED", "amber");
+
+  const collision = updateBobbinInteraction();
+  if (collision.hoveredPoint) {
+    selectBobbinPoint(collision.hoveredPoint);
+    setInteractionStatus("BOBBIN POINT SELECTED", "teal");
+  } else {
+    clearBobbinSelection();
+    setInteractionStatus("NO VALID TARGET", "amber");
+  }
 }
 
 function handleCanvasMouseUp(event) {
@@ -416,11 +435,7 @@ function handleCanvasMouseUp(event) {
 
   interaction.isMouseDown = false;
   if (interaction.statusHoldTimer <= 0) {
-    interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
-    setInteractionStatus(
-      interaction.isInside ? "MOUSE DETECTED" : "READY",
-      "teal"
-    );
+    applyIdleInteractionStatus();
   }
 }
 
@@ -432,11 +447,7 @@ function handleWindowMouseUp() {
 
   interaction.isMouseDown = false;
   if (interaction.statusHoldTimer <= 0) {
-    interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
-    setInteractionStatus(
-      interaction.isInside ? "MOUSE DETECTED" : "READY",
-      "teal"
-    );
+    applyIdleInteractionStatus();
   }
 }
 
@@ -445,11 +456,29 @@ function handleCanvasMouseLeave() {
   interaction.isInside = false;
   interaction.isMouseDown = false;
   updateCanvasCursorVisibility(false);
+  updateBobbinInteraction();
 
   if (interaction.statusHoldTimer <= 0) {
+    applyIdleInteractionStatus();
+  }
+}
+
+function applyIdleInteractionStatus() {
+  const interaction = gameState.interaction;
+  if (!interaction.isInside) {
     interaction.state = "READY";
     setInteractionStatus("READY", "teal");
+    return;
   }
+
+  if (gameState.bobbinCollision.hoveredPointId) {
+    interaction.state = "POINT_DETECTED";
+    setInteractionStatus("INTERACTION POINT DETECTED", "teal");
+    return;
+  }
+
+  interaction.state = "MOUSE_DETECTED";
+  setInteractionStatus("MOUSE DETECTED", "teal");
 }
 
 function updateCanvasCursorVisibility(isCustomCursorVisible) {
@@ -470,6 +499,165 @@ function spawnClickPulse(x, y) {
     duration: GAME_CONFIG.clickPulseDuration,
     maxRadius: GAME_CONFIG.clickPulseMaxRadius
   });
+}
+
+/* --- 5.1 Bobbin Interaction Points & Collision Detection (Phase 6) ------ */
+
+/**
+ * Creates evenly distributed interaction points around the bobbin circumference
+ * and stores them in gameState.bobbinPoints.
+ */
+function createBobbinInteractionPoints() {
+  const count = GAME_CONFIG.bobbinPointCount;
+  const startAngle = -Math.PI / 2;
+  const points = [];
+
+  for (let i = 0; i < count; i++) {
+    const angle = startAngle + (i / count) * Math.PI * 2;
+    points.push({
+      id: `bobbin-pt-${i + 1}`,
+      index: i,
+      angle: angle,
+      x: 0,
+      y: 0,
+      radius: GAME_CONFIG.bobbinPointHitRadius,
+      active: true,
+      selected: false,
+      hovered: false
+    });
+  }
+
+  gameState.bobbinPoints = points;
+  gameState.bobbinCollision.selectedPointId = null;
+  gameState.bobbinCollision.hoveredPointId = null;
+  syncBobbinInteractionPointPositions();
+}
+
+/**
+ * Recomputes interaction point logical coordinates from the current
+ * bobbin center, orbit radius, and rotation.
+ */
+function syncBobbinInteractionPointPositions() {
+  const bobbin = gameState.bobbin;
+  const orbitRadius = GAME_CONFIG.bobbinPointOrbitRadius;
+  const points = gameState.bobbinPoints;
+
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    const worldAngle = point.angle + bobbin.rotation;
+    point.x = bobbin.x + Math.cos(worldAngle) * orbitRadius;
+    point.y = bobbin.y + Math.sin(worldAngle) * orbitRadius;
+  }
+
+  // Keep Phase 5 reference anchors synchronized with bobbin position
+  const halfDrumSpan = bobbin.width * 0.5 - 12;
+  bobbin.interactionPoints.center.x = bobbin.x;
+  bobbin.interactionPoints.center.y = bobbin.y;
+  bobbin.interactionPoints.leftAnchor.x = bobbin.x - halfDrumSpan;
+  bobbin.interactionPoints.leftAnchor.y = bobbin.y;
+  bobbin.interactionPoints.rightAnchor.x = bobbin.x + halfDrumSpan;
+  bobbin.interactionPoints.rightAnchor.y = bobbin.y;
+  bobbin.interactionPoints.topAttach.x = bobbin.x;
+  bobbin.interactionPoints.topAttach.y = bobbin.y - bobbin.drumRadius;
+  bobbin.interactionPoints.bottomAttach.x = bobbin.x;
+  bobbin.interactionPoints.bottomAttach.y = bobbin.y + bobbin.drumRadius;
+}
+
+/**
+ * Pure circular collision detection between the mouse pointer and the
+ * bobbin assembly boundary plus all active interaction points.
+ */
+function detectBobbinCollision(mouseX, mouseY) {
+  const bobbin = gameState.bobbin;
+  const boundaryDistance = Math.sqrt(
+    (mouseX - bobbin.x) ** 2 +
+    (mouseY - bobbin.y) ** 2
+  );
+  const isInsideBoundary = boundaryDistance <= bobbin.collisionRadius;
+
+  if (!isInsideBoundary) {
+    return {
+      isInsideBoundary: false,
+      hoveredPoint: null,
+      closestDistance: Infinity,
+      boundaryDistance: boundaryDistance
+    };
+  }
+
+  let closestPoint = null;
+  let closestDistance = Infinity;
+  const points = gameState.bobbinPoints;
+
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    if (!point.active) {
+      continue;
+    }
+
+    const distance = Math.sqrt(
+      (mouseX - point.x) ** 2 +
+      (mouseY - point.y) ** 2
+    );
+
+    if (distance <= point.radius && distance < closestDistance) {
+      closestDistance = distance;
+      closestPoint = point;
+    }
+  }
+
+  return {
+    isInsideBoundary: true,
+    hoveredPoint: closestPoint,
+    closestDistance: closestDistance,
+    boundaryDistance: boundaryDistance
+  };
+}
+
+/**
+ * Updates bobbin interaction point coordinates and hover collision state.
+ */
+function updateBobbinInteraction() {
+  syncBobbinInteractionPointPositions();
+
+  const interaction = gameState.interaction;
+  const points = gameState.bobbinPoints;
+
+  if (!interaction.isInside) {
+    for (let i = 0; i < points.length; i++) {
+      points[i].hovered = false;
+    }
+    gameState.bobbinCollision.isInsideBoundary = false;
+    gameState.bobbinCollision.hoveredPointId = null;
+    return { isInsideBoundary: false, hoveredPoint: null };
+  }
+
+  const collision = detectBobbinCollision(interaction.mouseX, interaction.mouseY);
+  for (let i = 0; i < points.length; i++) {
+    points[i].hovered = points[i] === collision.hoveredPoint;
+  }
+
+  gameState.bobbinCollision.isInsideBoundary = collision.isInsideBoundary;
+  gameState.bobbinCollision.hoveredPointId = collision.hoveredPoint
+    ? collision.hoveredPoint.id
+    : null;
+
+  return collision;
+}
+
+function selectBobbinPoint(targetPoint) {
+  const points = gameState.bobbinPoints;
+  for (let i = 0; i < points.length; i++) {
+    points[i].selected = points[i] === targetPoint;
+  }
+  gameState.bobbinCollision.selectedPointId = targetPoint.id;
+}
+
+function clearBobbinSelection() {
+  const points = gameState.bobbinPoints;
+  for (let i = 0; i < points.length; i++) {
+    points[i].selected = false;
+  }
+  gameState.bobbinCollision.selectedPointId = null;
 }
 
 /* ==========================================================================
@@ -536,6 +724,7 @@ function update(dt) {
   }
 
   updateInteraction(dt);
+  updateBobbinInteraction();
 }
 
 /**
@@ -557,11 +746,7 @@ function updateInteraction(dt) {
   if (interaction.statusHoldTimer > 0) {
     interaction.statusHoldTimer = Math.max(0, interaction.statusHoldTimer - dt);
     if (interaction.statusHoldTimer === 0 && !interaction.isMouseDown) {
-      interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
-      setInteractionStatus(
-        interaction.isInside ? "MOUSE DETECTED" : "READY",
-        "teal"
-      );
+      applyIdleInteractionStatus();
     }
   }
 }
@@ -590,6 +775,7 @@ function render() {
   drawMetallicPlatforms(ctx);
   drawThreadSpool(ctx);
   drawBobbin(ctx);
+  drawBobbinInteractionPoints(ctx);
   drawIndustrialPipes(ctx, "foreground");
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
@@ -1904,6 +2090,136 @@ function drawSpoolExitPoint(ctx, ex, ey) {
   ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
   ctx.fillStyle = "#a8fbff";
   ctx.fill();
+}
+
+/* --- 8.6 Phase 6: Bobbin Interaction Points & Highlights ---------------- */
+
+/**
+ * Draws the evenly distributed interaction markers around the bobbin
+ * circumference, plus subtle boundary guidance and hover/selection highlights.
+ */
+function drawBobbinInteractionPoints(ctx) {
+  const bobbin = gameState.bobbin;
+  const points = gameState.bobbinPoints;
+  if (points.length === 0) {
+    return;
+  }
+
+  ctx.save();
+
+  // Subtle circumference guide ring connecting interaction markers
+  ctx.beginPath();
+  ctx.arc(bobbin.x, bobbin.y, GAME_CONFIG.bobbinPointOrbitRadius, 0, Math.PI * 2);
+  ctx.setLineDash([4, 6]);
+  ctx.strokeStyle = gameState.bobbinCollision.isInsideBoundary
+    ? "rgba(92, 224, 236, 0.32)"
+    : "rgba(92, 224, 236, 0.14)";
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Subtle bobbin collision boundary ring shown only while pointer is inside it
+  if (gameState.bobbinCollision.isInsideBoundary) {
+    ctx.beginPath();
+    ctx.arc(bobbin.x, bobbin.y, bobbin.collisionRadius, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(92, 224, 236, 0.18)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Draw all circumference interaction markers
+  const t = gameState.elapsedTime;
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    const pulse = 0.5 + 0.5 * Math.sin(t * 3.0 + point.index * 0.78);
+
+    if (!point.active) {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(103, 137, 163, 0.35)";
+      ctx.fill();
+      continue;
+    }
+
+    if (point.hovered || point.selected) {
+      drawInteractionHighlight(ctx, point, pulse);
+      continue;
+    }
+
+    // Normal state: small glowing outer ring + cyan circular marker
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 7.5 + pulse * 1.3, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(45, 179, 196, ${0.32 + pulse * 0.2})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#102736";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.tealBright;
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the visual hover and/or selection highlight for an active bobbin point.
+ */
+function drawInteractionHighlight(ctx, point, pulse = 0.5) {
+  ctx.save();
+  ctx.translate(point.x, point.y);
+
+  // Soft radial cyan glow
+  const glowRadius = point.selected ? 22 : 19;
+  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, glowRadius);
+  glow.addColorStop(
+    0,
+    point.selected ? "rgba(168, 251, 255, 0.55)" : "rgba(108, 229, 240, 0.42)"
+  );
+  glow.addColorStop(1, "rgba(45, 179, 196, 0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer highlight ring matching interaction radius
+  const ringRadius = point.selected ? point.radius + 1.5 : point.radius - 1 + pulse * 1.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = point.selected ? "#c9fcff" : "#8ff7ff";
+  ctx.lineWidth = point.selected ? 2 : 1.6;
+  ctx.stroke();
+
+  // Extra lock-reticle ticks when selected
+  if (point.selected) {
+    const inner = ringRadius + 2;
+    const outer = ringRadius + 5;
+    ctx.strokeStyle = "#a8fbff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-outer, 0);
+    ctx.lineTo(-inner, 0);
+    ctx.moveTo(inner, 0);
+    ctx.lineTo(outer, 0);
+    ctx.moveTo(0, -outer);
+    ctx.lineTo(0, -inner);
+    ctx.moveTo(0, inner);
+    ctx.lineTo(0, outer);
+    ctx.stroke();
+  }
+
+  // Bright highlighted center dot
+  ctx.beginPath();
+  ctx.arc(0, 0, point.selected ? 5.2 : 4.6, 0, Math.PI * 2);
+  ctx.fillStyle = point.selected ? "#e8feff" : "#a8fbff";
+  ctx.fill();
+
+  ctx.restore();
 }
 
 /* --- 7.5 Water / Dark Tailrace Sump Area -------------------------------- */
