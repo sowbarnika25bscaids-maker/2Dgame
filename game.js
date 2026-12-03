@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 14
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 15
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -9,7 +9,7 @@
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
-     7. Update Logic, Turbine Torque/Rotation, Tension & Fog (Phases 9, 11, 12, 14)
+     7. Update Logic, Turbine Torque/Rotation, Tension, Fog & Surges (Phases 9, 11, 12, 14, 15)
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread, Fog & Cursor Drawing (Phase 14)
      9. HUD Display Synchronization
     10. Bootstrapping
@@ -39,6 +39,15 @@ const GAME_CONFIG = {
     maxBackspinSpeed: 0.55,
     torqueResponseRate: 4.5,
     torqueRecoveryRate: 0.35
+  },
+  // Phase 15 deterministic reverse-torque surge schedule; strength is torque units/sec.
+  torqueSurges: {
+    enabled: true,
+    strength: 0.85,
+    duration: 2.4,
+    recoveryPeriod: 4,
+    timeBetweenPossibleSurges: 22,
+    initialDelay: 8
   },
   moteCount: 34,
   bubbleCount: 18,
@@ -158,6 +167,16 @@ const gameState = {
     reverseTorque: 0,
     targetVelocity: 0.45,
     isBackspinning: false
+  },
+  // Phase 15 event state for future HUD feedback
+  torqueSurge: {
+    enabled: true,
+    phase: "waiting",
+    phaseElapsed: 0,
+    timeUntilNextSurge: GAME_CONFIG.torqueSurges.initialDelay,
+    eventCount: 0,
+    activeStrength: 0,
+    lastStrength: 0
   },
   motes: [],
   bubbles: [],
@@ -1220,6 +1239,7 @@ function gameLoop(timestamp) {
 function update(dt) {
   gameState.elapsedTime += dt;
 
+  updateTorqueSurges(dt);
   updateTurbineTorque(dt);
   updateTurbineRotation(dt);
 
@@ -1251,7 +1271,7 @@ function update(dt) {
   updateFog(dt);
 }
 
-/* --- 7.0 Phase 11 & Phase 12: Turbine Torque & Rotation ----------------- */
+/* --- 7.0 Phase 11, Phase 12 & Phase 15: Turbine Torque & Rotation -------- */
 
 /**
  * Applies a bounded positive reverse torque impulse to the turbine without
@@ -1273,6 +1293,64 @@ function applyReverseTorque(amount) {
     Math.min(cfg.maxReverseTorque, current + amount)
   );
   return true;
+}
+
+/**
+ * Schedules non-stacking torque surges during winding, applying their
+ * configured torque rate only through applyReverseTorque().
+ * @param {number} dt
+ */
+function updateTorqueSurges(dt) {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const cfg = GAME_CONFIG.torqueSurges;
+  const surge = gameState.torqueSurge;
+  if (!cfg.enabled || !surge.enabled) {
+    return;
+  }
+
+  if (surge.phase === "waiting") {
+    if (!gameState.winding.isWinding) {
+      return;
+    }
+
+    surge.timeUntilNextSurge = Math.max(0, surge.timeUntilNextSurge - dt);
+    if (surge.timeUntilNextSurge > 0) {
+      return;
+    }
+
+    surge.phase = "active";
+    surge.phaseElapsed = 0;
+    surge.activeStrength = Math.max(0, cfg.strength);
+    surge.lastStrength = surge.activeStrength;
+    surge.eventCount += 1;
+  }
+
+  if (surge.phase === "active") {
+    applyReverseTorque(surge.activeStrength * dt);
+    surge.phaseElapsed += dt;
+
+    if (surge.phaseElapsed >= cfg.duration - 1e-9) {
+      surge.phase = "recovery";
+      surge.phaseElapsed = 0;
+      surge.activeStrength = 0;
+    }
+    return;
+  }
+
+  if (surge.phase === "recovery") {
+    surge.phaseElapsed += dt;
+    if (surge.phaseElapsed >= cfg.recoveryPeriod - 1e-9) {
+      surge.phase = "waiting";
+      surge.phaseElapsed = 0;
+      surge.timeUntilNextSurge = Math.max(
+        0,
+        cfg.timeBetweenPossibleSurges - cfg.duration - cfg.recoveryPeriod
+      );
+    }
+  }
 }
 
 /**
