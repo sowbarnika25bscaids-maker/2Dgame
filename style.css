@@ -346,6 +346,12 @@ body {
   background: rgba(11, 49, 61, 0.55);
 }
 
+.hud-score-value {
+  margin-left: 4px;
+  color: var(--hud-text);
+  font-variant-numeric: tabular-nums;
+}
+
 .hud-status-body {
   display: flex;
   align-items: center;

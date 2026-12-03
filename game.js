@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 16
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 17
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -80,6 +80,21 @@ const GAME_CONFIG = {
         ]
       }
     ]
+  },
+  // Phase 17 centralized additive scoring values
+  scoring: {
+    enabled: true,
+    initialScore: 0,
+    minimumScore: 0,
+    maximumScore: Number.MAX_SAFE_INTEGER,
+    correctPositionPoints: 100,
+    normalTensionPoints: 25,
+    excessiveTensionPenalty: 20,
+    invalidAttemptPenalty: 30,
+    completionBonus: 500,
+    efficientThreadBonus: 200,
+    maxExtraThreadRatio: 0.25,
+    timeBonus: 150
   },
   // Phase 9 thread tension system configuration
   tension: {
@@ -311,7 +326,15 @@ const gameState = {
     isComplete: false,
     lastAttempt: "none",
     lastAttemptPointId: null,
-    feedbackTimer: 0
+    feedbackTimer: 0,
+    startedAtElapsed: 0,
+    threadUsed: 0
+  },
+  // Phase 17 cumulative score and one-time event keys
+  score: {
+    current: GAME_CONFIG.scoring.initialScore,
+    awardedEvents: [],
+    lastChangeReason: ""
   },
   // Phase 9 thread tension state (synchronized with HUD)
   tension: {
@@ -345,6 +368,7 @@ const hudElements = {
   objective: null,
   objectiveProgress: null,
   patternSequence: null,
+  scoreValue: null,
   timer: null,
   tensionTrack: null,
   tensionValue: null,
@@ -798,6 +822,8 @@ function initObjectiveSystem() {
   objective.lastAttempt = "none";
   objective.lastAttemptPointId = null;
   objective.feedbackTimer = 0;
+  objective.startedAtElapsed = gameState.elapsedTime;
+  objective.threadUsed = 0;
   gameState.hud.objectiveText = definition.title;
 }
 
@@ -1144,7 +1170,7 @@ function addThreadPathPoint(point) {
   }
 
   if (!gameState.spool.isEmpty) {
-    recordObjectivePoint(point);
+    recordObjectivePoint(point, consumptionAmount);
   }
 
   return true;
@@ -1155,10 +1181,22 @@ function addThreadPathPoint(point) {
  * required seam position. This never changes winding validation or consumption.
  * @param {{id: string}} point
  */
-function recordObjectivePoint(point) {
+function recordObjectivePoint(point, consumedThread = 0) {
   const objective = gameState.objective;
   if (!objective.enabled || objective.isComplete || gameState.spool.isEmpty) {
     return;
+  }
+
+  if (Number.isFinite(consumedThread) && consumedThread > 0) {
+    objective.threadUsed += consumedThread;
+  }
+
+  if (gameState.tension.current >= GAME_CONFIG.tension.highMin) {
+    awardScoreOnce(
+      `${objective.currentObjectiveId}:wound:${gameState.winding.woundPoints.length - 1}:excessive-tension`,
+      -GAME_CONFIG.scoring.excessiveTensionPenalty,
+      "excessive-tension"
+    );
   }
 
   const position = objective.completedPatternPositions.length;
@@ -1176,12 +1214,135 @@ function recordObjectivePoint(point) {
     position: position,
     pointId: point.id
   });
+  const scoreEventKey = `${objective.currentObjectiveId}:position:${position}`;
+  awardScoreOnce(
+    scoreEventKey,
+    GAME_CONFIG.scoring.correctPositionPoints,
+    "correct-position"
+  );
+  if (isNormalScoringTension()) {
+    awardScoreOnce(
+      `${scoreEventKey}:normal-tension`,
+      GAME_CONFIG.scoring.normalTensionPoints,
+      "normal-tension"
+    );
+  }
+
   objective.remainingPositions = objective.requiredPattern.slice(
     objective.completedPatternPositions.length
   );
   objective.isComplete = objective.remainingPositions.length === 0 && !gameState.spool.isEmpty;
   objective.lastAttempt = objective.isComplete ? "complete" : "correct";
+
+  if (objective.isComplete) {
+    awardObjectiveCompletion(objective);
+  }
+
   updateObjectiveHud();
+}
+
+/**
+ * Returns whether the current tension lies in the existing NORMAL range.
+ */
+function isNormalScoringTension() {
+  const tensionValue = gameState.tension.current;
+  return Number.isFinite(tensionValue) &&
+    tensionValue > GAME_CONFIG.tension.lowMax &&
+    tensionValue < GAME_CONFIG.tension.highMin;
+}
+
+/**
+ * Awards objective completion and its simple efficiency/time bonuses once.
+ */
+function awardObjectiveCompletion(objective) {
+  const cfg = GAME_CONFIG.scoring;
+  awardScoreOnce(
+    `${objective.currentObjectiveId}:completion`,
+    cfg.completionBonus,
+    "objective-completion"
+  );
+
+  const expectedThread = getRequiredPatternThreadLength(objective.requiredPattern);
+  const efficientLimit = expectedThread * (1 + cfg.maxExtraThreadRatio);
+  if (objective.threadUsed <= efficientLimit) {
+    awardScoreOnce(
+      `${objective.currentObjectiveId}:efficiency`,
+      cfg.efficientThreadBonus,
+      "thread-efficiency"
+    );
+  }
+
+  const elapsed = gameState.elapsedTime - objective.startedAtElapsed;
+  const allowedTime = Math.max(0, gameState.hud.timerSeconds);
+  if (Number.isFinite(elapsed) && elapsed <= allowedTime) {
+    awardScoreOnce(
+      `${objective.currentObjectiveId}:time`,
+      cfg.timeBonus,
+      "time-bonus"
+    );
+  }
+}
+
+/**
+ * Estimates required thread from the configured sequence's adjacent legs.
+ */
+function getRequiredPatternThreadLength(pattern) {
+  let requiredLength = 0;
+  for (let i = 1; i < pattern.length; i++) {
+    const from = gameState.bobbinPoints.find((point) => point.id === pattern[i - 1]);
+    const to = gameState.bobbinPoints.find((point) => point.id === pattern[i]);
+    if (from && to) {
+      requiredLength += calculateThreadConsumption(from, to);
+    }
+  }
+  return requiredLength;
+}
+
+/**
+ * Applies one score change and synchronizes its HUD readout.
+ * Invalid inputs are ignored and corrupted prior values recover to zero.
+ * @param {number} amount
+ * @param {string} reason
+ */
+function adjustScore(amount, reason) {
+  const cfg = GAME_CONFIG.scoring;
+  const score = gameState.score;
+  if (!cfg.enabled) {
+    updateScoreHud();
+    return false;
+  }
+  const current = Number.isFinite(score.current)
+    ? Math.max(cfg.minimumScore, score.current)
+    : cfg.initialScore;
+  if (!Number.isFinite(amount)) {
+    score.current = current;
+    updateScoreHud();
+    return false;
+  }
+
+  const next = current + Math.round(amount);
+  score.current = Math.max(
+    cfg.minimumScore,
+    Math.min(cfg.maximumScore, Number.isFinite(next) ? next : cfg.maximumScore)
+  );
+  score.lastChangeReason = reason;
+  updateScoreHud();
+  return true;
+}
+
+/**
+ * Prevents repeat awards for the same objective event.
+ */
+function awardScoreOnce(eventKey, amount, reason) {
+  const score = gameState.score;
+  if (!GAME_CONFIG.scoring.enabled || score.awardedEvents.includes(eventKey)) {
+    return false;
+  }
+  if (!adjustScore(amount, reason)) {
+    return false;
+  }
+  score.awardedEvents.push(eventKey);
+  return true;
 }
 
 /**
@@ -1580,6 +1741,7 @@ function registerInvalidPullPenalty() {
     return;
   }
 
+  adjustScore(-GAME_CONFIG.scoring.invalidAttemptPenalty, "invalid-attempt");
   tension.invalidPullPenalty = Math.min(
     cfg.invalidPullMaxPenalty,
     tension.invalidPullPenalty + cfg.invalidPullPenaltyStep
@@ -4268,6 +4430,7 @@ function initHud() {
   hudElements.objective = document.getElementById("hudObjective");
   hudElements.objectiveProgress = document.getElementById("hudObjectiveProgress");
   hudElements.patternSequence = document.getElementById("hudPatternSequence");
+  hudElements.scoreValue = document.getElementById("hudScore");
   hudElements.timer = document.getElementById("hudTimer");
   hudElements.tensionTrack = document.getElementById("hudTensionTrack");
   hudElements.tensionValue = document.getElementById("hudTensionValue");
@@ -4448,6 +4611,21 @@ function syncHudDisplay() {
   if (hudElements.statusLed) {
     hudElements.statusLed.className = `status-led status-led--${hud.statusLed}`;
   }
+
+  updateScoreHud();
+}
+
+/**
+ * Renders the bounded integer score in its HUD readout.
+ */
+function updateScoreHud() {
+  if (!hudElements.scoreValue) {
+    return;
+  }
+  const score = Number.isFinite(gameState.score.current)
+    ? Math.max(GAME_CONFIG.scoring.minimumScore, Math.floor(gameState.score.current))
+    : GAME_CONFIG.scoring.initialScore;
+  hudElements.scoreValue.textContent = score.toLocaleString();
 }
 
 /**
