@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1, Phase 2 & Phase 3
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 4
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -10,7 +10,7 @@
      5. Player Interaction & Mouse Tracking (Phase 3)
      6. Main Game Loop & Delta Time
      7. Update Logic
-     8. Render Pipeline, Environment & Cursor Drawing
+     8. Render Pipeline, Environment, Turbine & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
    ========================================================================== */
@@ -541,8 +541,8 @@ function updateInteraction(dt) {
    ========================================================================== */
 
 /**
- * Renders one complete frame of the hydroelectric turbine pit environment
- * and Phase 3 cursor/click feedback.
+ * Renders one complete frame of the hydroelectric turbine pit environment,
+ * detailed Phase 4 turbine machinery, and Phase 3 cursor/click feedback.
  */
 function render() {
   const ctx = viewport.ctx;
@@ -553,10 +553,12 @@ function render() {
   beginLogicalFrame(ctx);
 
   drawIndustrialBackground(ctx);
-  drawBackgroundPipes(ctx);
-  drawTurbineStructure(ctx);
+  drawIndustrialPipes(ctx, "background");
+  drawCatwalkBridge(ctx, 410, 474, 460, 18);
+  drawMechanicalSupports(ctx);
+  drawTurbine(ctx);
   drawMetallicPlatforms(ctx);
-  drawForegroundPipes(ctx);
+  drawIndustrialPipes(ctx, "foreground");
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
   drawAtmosphere(ctx);
@@ -636,11 +638,71 @@ function drawIndustrialBackground(ctx) {
   ctx.fillStyle = "rgba(103, 137, 163, 0.25)";
   ctx.fillRect(0, 44, w, 2);
 
+  // Subtle background auxiliary machinery (tanks & generator bays)
+  drawBackgroundMachinery(ctx);
+
   // Subtle overhead light fixtures along the gantry
   const lampXs = [270, 640, 1010];
   for (let i = 0; i < lampXs.length; i++) {
     drawCeilingLamp(ctx, lampXs[i], 46);
   }
+}
+
+/**
+ * Draws recessed background hydro machinery (pressure tanks, cooling fins,
+ * and junction housings) to add depth without crowding the central pit.
+ */
+function drawBackgroundMachinery(ctx) {
+  // Left & right cylindrical hydro-accumulator tanks behind outer pipes
+  drawAccumulatorTank(ctx, 168, 268, 52, 168);
+  drawAccumulatorTank(ctx, 1060, 268, 52, 168);
+
+  // Recessed wall control cabinets flanking the central pit
+  drawWallCabinet(ctx, 275, 290, 74, 108, true);
+  drawWallCabinet(ctx, 931, 290, 74, 108, false);
+}
+
+function drawAccumulatorTank(ctx, x, y, width, height) {
+  const grad = ctx.createLinearGradient(x, 0, x + width, 0);
+  grad.addColorStop(0, "#0b1620");
+  grad.addColorStop(0.35, "#213445");
+  grad.addColorStop(0.7, "#132230");
+  grad.addColorStop(1, "#081018");
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 16);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(103, 137, 163, 0.22)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Horizontal steel mounting bands
+  ctx.fillStyle = "#263b4e";
+  ctx.fillRect(x - 3, y + 36, width + 6, 8);
+  ctx.fillRect(x - 3, y + height - 44, width + 6, 8);
+}
+
+function drawWallCabinet(ctx, x, y, width, height, isLeft) {
+  ctx.fillStyle = "#0e1d2b";
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeStyle = "rgba(83, 134, 163, 0.24)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, width, height);
+
+  // Cooling vent louvers
+  ctx.fillStyle = "rgba(5, 13, 21, 0.7)";
+  for (let vy = y + 16; vy < y + 54; vy += 9) {
+    ctx.fillRect(x + 12, vy, width - 24, 4);
+  }
+
+  // Subtle cyan status indicator LED
+  const ledX = isLeft ? x + width - 16 : x + 16;
+  ctx.beginPath();
+  ctx.arc(ledX, y + height - 18, 3, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.tealGlow;
+  ctx.fill();
 }
 
 function drawCeilingLamp(ctx, cx, y) {
@@ -659,33 +721,54 @@ function drawCeilingLamp(ctx, cx, y) {
   ctx.fillRect(cx - 22, y + 12, 44, 4);
 }
 
-/* --- 7.2 Industrial Pipes ----------------------------------------------- */
+/* --- 8.2 Industrial Pipes & Water Channels ------------------------------ */
+
+/**
+ * Reusable Phase 4 pipe renderer supporting layered depth ("background",
+ * "foreground", or "all" when invoked directly).
+ */
+function drawIndustrialPipes(ctx, layer = "all") {
+  if (layer === "background" || layer === "all") {
+    drawBackgroundPipes(ctx);
+  }
+  if (layer === "foreground" || layer === "all") {
+    drawForegroundPipes(ctx);
+  }
+}
 
 function drawBackgroundPipes(ctx) {
   // Upper horizontal intake manifold pipes feeding the turbine housing
-  drawHorizontalPipe(ctx, 45, 110, 520, 26, "#1f3243", "#385269", "#101b26");
-  drawHorizontalPipe(ctx, 715, 110, 520, 26, "#1f3243", "#385269", "#101b26");
+  drawHorizontalPipe(ctx, 85, 110, 480, 26, "#1f3243", "#385269", "#101b26");
+  drawHorizontalPipe(ctx, 715, 110, 480, 26, "#1f3243", "#385269", "#101b26");
 
   // Lower horizontal cooling conduits
   drawHorizontalPipe(ctx, 90, 212, 405, 18, "#192a39", "#2e465b", "#0e1822");
   drawHorizontalPipe(ctx, 785, 212, 405, 18, "#192a39", "#2e465b", "#0e1822");
 
-  // Pipe joint flanges on upper manifold
-  drawVerticalFlange(ctx, 240, 104, 14, 38);
-  drawVerticalFlange(ctx, 430, 104, 14, 38);
-  drawVerticalFlange(ctx, 850, 104, 14, 38);
-  drawVerticalFlange(ctx, 1040, 104, 14, 38);
+  // Connecting pipe elbows joining vertical penstocks to horizontal manifolds
+  drawPipeElbow(ctx, 85, 123, 22, "#24384a");
+  drawPipeElbow(ctx, 1195, 123, 22, "#24384a");
+
+  // Bolted pipe joint flanges on upper manifold
+  drawVerticalFlange(ctx, 240, 104, 14, 38, true);
+  drawVerticalFlange(ctx, 430, 104, 14, 38, true);
+  drawVerticalFlange(ctx, 850, 104, 14, 38, true);
+  drawVerticalFlange(ctx, 1040, 104, 14, 38, true);
 
   // Left & Right side vertical penstock pipes descending into the water
   drawVerticalPipe(ctx, 64, 46, 565, 42, "#1c2e3f", "#3a566e", "#0d1721");
   drawVerticalPipe(ctx, 1174, 46, 565, 42, "#1c2e3f", "#3a566e", "#0d1721");
 
-  // Horizontal flanges on main vertical penstocks
+  // Horizontal bolted flanges on main vertical penstocks
   const flangeYs = [108, 250, 395, 515];
   for (let i = 0; i < flangeYs.length; i++) {
-    drawHorizontalFlange(ctx, 57, flangeYs[i], 56, 13);
-    drawHorizontalFlange(ctx, 1167, flangeYs[i], 56, 13);
+    drawHorizontalFlange(ctx, 57, flangeYs[i], 56, 13, true);
+    drawHorizontalFlange(ctx, 1167, flangeYs[i], 56, 13, true);
   }
+
+  // Recessed side water channels / sluice outlets in open bays above the sump
+  drawWaterChannel(ctx, 266, 528, 82, 40);
+  drawWaterChannel(ctx, 932, 528, 82, 40);
 
   // Industrial pressure gauges mounted on side conduits
   drawPressureGauge(ctx, 145, 184, 18, -0.6);
@@ -697,12 +780,51 @@ function drawForegroundPipes(ctx) {
   drawVerticalPipe(ctx, 136, 480, 160, 20, "#1c2e3f", "#365066", "#0d1721");
   drawVerticalPipe(ctx, 1124, 480, 160, 20, "#1c2e3f", "#365066", "#0d1721");
 
-  drawHorizontalFlange(ctx, 131, 535, 30, 10);
-  drawHorizontalFlange(ctx, 1119, 535, 30, 10);
+  drawHorizontalFlange(ctx, 131, 535, 30, 10, true);
+  drawHorizontalFlange(ctx, 1119, 535, 30, 10, true);
 
-  // Valve wheel accent on left pipe
+  // Valve wheel accents on vertical pipes
   drawValveWheel(ctx, 114, 326, 16);
   drawValveWheel(ctx, 1166, 326, 16);
+}
+
+function drawPipeElbow(ctx, cx, cy, radius, color) {
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.28)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Center joint rivet
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+  ctx.fillStyle = "#5a7c96";
+  ctx.fill();
+}
+
+function drawWaterChannel(ctx, x, y, width, height) {
+  // Steel sluice housing opening into the tailrace pit
+  ctx.fillStyle = "#08141e";
+  ctx.fillRect(x, y, width, height);
+
+  ctx.strokeStyle = "#354e63";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, width, height);
+
+  // Protective vertical grate bars
+  ctx.fillStyle = "#223648";
+  for (let gx = x + 10; gx < x + width - 6; gx += 12) {
+    ctx.fillRect(gx, y + 4, 4, height - 8);
+  }
+
+  // Subtle cyan water stream reflection exiting the channel
+  const streamGrad = ctx.createLinearGradient(0, y + 18, 0, GAME_CONFIG.waterLevelY + 14);
+  streamGrad.addColorStop(0, "rgba(57, 169, 184, 0.28)");
+  streamGrad.addColorStop(1, "rgba(57, 169, 184, 0)");
+  ctx.fillStyle = streamGrad;
+  ctx.fillRect(x + 8, y + 18, width - 16, GAME_CONFIG.waterLevelY + 14 - (y + 18));
 }
 
 function drawHorizontalPipe(ctx, x, y, width, height, darkColor, lightColor, shadowColor) {
@@ -735,7 +857,7 @@ function drawVerticalPipe(ctx, x, y, height, width, darkColor, lightColor, shado
   ctx.fillRect(x + width * 0.25, y, 2, height);
 }
 
-function drawVerticalFlange(ctx, x, y, width, height) {
+function drawVerticalFlange(ctx, x, y, width, height, withBolts = false) {
   const grad = ctx.createLinearGradient(0, y, 0, y + height);
   grad.addColorStop(0, "#101b26");
   grad.addColorStop(0.35, "#425f78");
@@ -745,9 +867,13 @@ function drawVerticalFlange(ctx, x, y, width, height) {
   ctx.strokeStyle = "rgba(131, 169, 196, 0.3)";
   ctx.lineWidth = 1;
   ctx.strokeRect(x, y, width, height);
+
+  if (withBolts) {
+    drawBoltRow(ctx, x + width * 0.5, y + 6, 0, 12, 3);
+  }
 }
 
-function drawHorizontalFlange(ctx, x, y, width, height) {
+function drawHorizontalFlange(ctx, x, y, width, height, withBolts = false) {
   const grad = ctx.createLinearGradient(x, 0, x + width, 0);
   grad.addColorStop(0, "#0d161f");
   grad.addColorStop(0.35, "#425f78");
@@ -757,6 +883,21 @@ function drawHorizontalFlange(ctx, x, y, width, height) {
   ctx.strokeStyle = "rgba(131, 169, 196, 0.3)";
   ctx.lineWidth = 1;
   ctx.strokeRect(x, y, width, height);
+
+  if (withBolts) {
+    const count = Math.max(2, Math.floor(width / 22));
+    const stepX = (width - 14) / Math.max(1, count - 1);
+    drawBoltRow(ctx, x + 7, y + height * 0.5, stepX, 0, count);
+  }
+}
+
+function drawBoltRow(ctx, startX, startY, stepX, stepY, count) {
+  ctx.fillStyle = "#7ea3be";
+  for (let i = 0; i < count; i++) {
+    ctx.beginPath();
+    ctx.arc(startX + i * stepX, startY + i * stepY, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawPressureGauge(ctx, cx, cy, radius, needleAngle) {
@@ -839,24 +980,126 @@ function drawValveWheel(ctx, cx, cy, radius) {
   ctx.restore();
 }
 
-/* --- 7.3 Basic Hydroelectric Turbine Structure -------------------------- */
+/* --- 8.3 Mechanical Supports & Hydroelectric Turbine Structure ---------- */
 
-function drawTurbineStructure(ctx) {
+/**
+ * Draws the industrial mounting platform, heavy metal support brackets,
+ * diagonal truss struts, and bolted gusset plates anchoring the turbine.
+ */
+function drawMechanicalSupports(ctx) {
   const cx = GAME_CONFIG.turbineCenterX;
   const cy = GAME_CONFIG.turbineCenterY;
 
-  // Vertical drive shaft rising into upper generator housing
-  const shaftGrad = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
-  shaftGrad.addColorStop(0, "#0e1924");
-  shaftGrad.addColorStop(0.35, "#425e75");
-  shaftGrad.addColorStop(0.7, "#1e3040");
-  shaftGrad.addColorStop(1, "#0c151e");
-  ctx.fillStyle = shaftGrad;
-  ctx.fillRect(cx - 28, 46, 56, cy - 46);
+  // Heavy upper bearing bridge girder connecting the turbine shaft to side ribs
+  const bridgeGrad = ctx.createLinearGradient(0, 146, 0, 174);
+  bridgeGrad.addColorStop(0, "#2c4459");
+  bridgeGrad.addColorStop(0.5, "#192a39");
+  bridgeGrad.addColorStop(1, "#0c1620");
+  ctx.fillStyle = bridgeGrad;
+  ctx.fillRect(445, 148, 390, 22);
+  ctx.fillStyle = "rgba(131, 169, 196, 0.22)";
+  ctx.fillRect(445, 148, 390, 1.5);
 
-  // Upper generator collar
-  drawHorizontalFlange(ctx, cx - 54, 72, 108, 20);
-  drawHorizontalFlange(ctx, cx - 44, 152, 88, 16);
+  // Diagonal upper & lower steel support brackets anchoring the circular housing
+  drawSupportBracket(ctx, cx - 156, cy - 52, 462, 166, true);
+  drawSupportBracket(ctx, cx + 156, cy - 52, 818, 166, false);
+  drawSupportBracket(ctx, cx - 144, cy + 78, 426, 502, true);
+  drawSupportBracket(ctx, cx + 144, cy + 78, 854, 502, false);
+
+  // Side horizontal anchor arms with bolted gusset plates
+  drawHorizontalAnchorArm(ctx, 445, cy - 12, cx - 164, 24);
+  drawHorizontalAnchorArm(ctx, cx + 164, cy - 12, 835, 24);
+
+  // Industrial turbine mounting base / cradle supporting the circular frame
+  const mountGrad = ctx.createLinearGradient(0, 476, 0, 506);
+  mountGrad.addColorStop(0, "#314a60");
+  mountGrad.addColorStop(0.5, "#1e3040");
+  mountGrad.addColorStop(1, "#0f1a24");
+  ctx.fillStyle = mountGrad;
+  ctx.fillRect(cx - 165, 476, 330, 28);
+
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.35)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx - 165, 476, 330, 28);
+
+  // Anchor bolts along mounting cradle
+  drawBoltRow(ctx, cx - 148, 490, 27, 0, 12);
+}
+
+function drawSupportBracket(ctx, startX, startY, endX, endY, isLeft) {
+  ctx.save();
+
+  // Outer shadow strut
+  ctx.strokeStyle = "#0e1a24";
+  ctx.lineWidth = 18;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(startX, startY);
+  ctx.lineTo(endX, endY);
+  ctx.stroke();
+
+  // Inner metallic steel beam
+  ctx.strokeStyle = "#2b4257";
+  ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.moveTo(startX, startY);
+  ctx.lineTo(endX, endY);
+  ctx.stroke();
+
+  // Top edge highlight
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.32)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(startX, startY - 3);
+  ctx.lineTo(endX, endY - 3);
+  ctx.stroke();
+
+  // Bolted gusset plate at outer joint
+  const plateX = isLeft ? endX - 10 : endX - 14;
+  ctx.fillStyle = "#324c63";
+  ctx.fillRect(plateX, endY - 12, 24, 24);
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(plateX, endY - 12, 24, 24);
+  drawBoltRow(ctx, plateX + 6, endY - 6, 12, 0, 2);
+  drawBoltRow(ctx, plateX + 6, endY + 6, 12, 0, 2);
+
+  ctx.restore();
+}
+
+function drawHorizontalAnchorArm(ctx, x1, y, x2, height) {
+  const width = x2 - x1;
+  if (width <= 0) {
+    return;
+  }
+
+  const armGrad = ctx.createLinearGradient(0, y, 0, y + height);
+  armGrad.addColorStop(0, "#355068");
+  armGrad.addColorStop(0.5, "#1f3243");
+  armGrad.addColorStop(1, "#0f1a24");
+  ctx.fillStyle = armGrad;
+  ctx.fillRect(x1, y, width, height);
+
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.3)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x1, y, width, height);
+
+  // Joint bolts at both ends
+  drawBoltRow(ctx, x1 + 10, y + height * 0.5, 16, 0, 2);
+  drawBoltRow(ctx, x2 - 26, y + height * 0.5, 16, 0, 2);
+}
+
+/**
+ * Draws the detailed 2D hydroelectric turbine assembly:
+ * draft tube, vertical shaft, bolted outer circular frame, guide vanes,
+ * rotating steel blades, and central rotor hub.
+ */
+function drawTurbine(ctx) {
+  const cx = GAME_CONFIG.turbineCenterX;
+  const cy = GAME_CONFIG.turbineCenterY;
+
+  // Vertical rotating shaft and bearing pedestal
+  drawTurbineShaft(ctx);
 
   // Lower draft tube / discharge housing plunging down into water
   const draftGrad = ctx.createLinearGradient(cx - 125, 0, cx + 125, 0);
@@ -875,34 +1118,45 @@ function drawTurbineStructure(ctx) {
   ctx.closePath();
   ctx.fill();
 
-  // Draft tube flange collar above the waterline
-  drawHorizontalFlange(ctx, cx - 126, 456, 252, 18);
+  // Draft tube flange collar cleanly below the mounting cradle
+  drawHorizontalFlange(ctx, cx - 134, 504, 268, 18, true);
 
-  // Outer spiral scroll-case housing ring
-  const outerRadius = 172;
+  // Circular outer spiral scroll-case housing ring
+  const outerRadius = 176;
   const housingGrad = ctx.createRadialGradient(
-    cx - 35,
-    cy - 35,
-    50,
+    cx - 38,
+    cy - 38,
+    45,
     cx,
     cy,
     outerRadius
   );
-  housingGrad.addColorStop(0, "#2f485e");
-  housingGrad.addColorStop(0.72, "#1c2e3f");
-  housingGrad.addColorStop(1, "#0e1a24");
+  housingGrad.addColorStop(0, "#355169");
+  housingGrad.addColorStop(0.7, "#1e3244");
+  housingGrad.addColorStop(1, "#0d1822");
 
   ctx.beginPath();
   ctx.arc(cx, cy, outerRadius, 0, Math.PI * 2);
   ctx.fillStyle = housingGrad;
   ctx.fill();
   ctx.lineWidth = 3;
-  ctx.strokeStyle = "#486782";
+  ctx.strokeStyle = "#527491";
   ctx.stroke();
 
-  // Outer stator bolt ring
+  // Segmented outer stator plate seams
+  ctx.strokeStyle = "rgba(8, 17, 25, 0.65)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 138, cy + Math.sin(a) * 138);
+    ctx.lineTo(cx + Math.cos(a) * outerRadius, cy + Math.sin(a) * outerRadius);
+    ctx.stroke();
+  }
+
+  // Outer stator bolt ring (24 bolts)
   const boltCount = 24;
-  ctx.fillStyle = "#6e92ad";
+  ctx.fillStyle = "#7ba0bc";
   for (let i = 0; i < boltCount; i++) {
     const angle = (i / boltCount) * Math.PI * 2;
     const bx = cx + Math.cos(angle) * (outerRadius - 14);
@@ -912,12 +1166,23 @@ function drawTurbineStructure(ctx) {
     ctx.fill();
   }
 
+  // Subtle cyan cardinal alignment indicators on outer frame
+  for (let i = 0; i < 4; i++) {
+    const angle = (i * Math.PI) / 2;
+    const ix = cx + Math.cos(angle) * (outerRadius - 26);
+    const iy = cy + Math.sin(angle) * (outerRadius - 26);
+    ctx.beginPath();
+    ctx.arc(ix, iy, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.tealGlow;
+    ctx.fill();
+  }
+
   // Recessed hydro-chamber interior
-  const innerRadius = 132;
-  const chamberGrad = ctx.createRadialGradient(cx, cy, 20, cx, cy, innerRadius);
-  chamberGrad.addColorStop(0, "#124c5c");
+  const innerRadius = 134;
+  const chamberGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, innerRadius);
+  chamberGrad.addColorStop(0, "#145364");
   chamberGrad.addColorStop(0.65, "#092633");
-  chamberGrad.addColorStop(1, "#05131c");
+  chamberGrad.addColorStop(1, "#041119");
 
   ctx.beginPath();
   ctx.arc(cx, cy, innerRadius, 0, Math.PI * 2);
@@ -927,40 +1192,114 @@ function drawTurbineStructure(ctx) {
   ctx.strokeStyle = "#163040";
   ctx.stroke();
 
-  // Subtle rotating turbine runner blades
-  drawTurbineBlades(ctx, cx, cy, innerRadius - 8, gameState.turbineAngle);
+  // Fixed stator guide vanes lining the outer perimeter of the chamber
+  drawStatorGuideVanes(ctx, cx, cy, innerRadius - 2);
 
-  // Protective inner stator cross-ring
+  // Circular arrangement of metallic turbine runner blades
+  drawTurbineBlades(ctx, cx, cy, innerRadius - 14, gameState.turbineAngle);
+
+  // Protective inner runner shroud ring
   ctx.beginPath();
-  ctx.arc(cx, cy, innerRadius - 2, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(45, 179, 196, 0.25)";
-  ctx.lineWidth = 2;
+  ctx.arc(cx, cy, innerRadius - 12, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(92, 224, 236, 0.28)";
+  ctx.lineWidth = 1.8;
   ctx.stroke();
 
-  // Central turbine nose cone / hub
-  const hubGrad = ctx.createRadialGradient(cx - 10, cy - 10, 4, cx, cy, 38);
-  hubGrad.addColorStop(0, "#6c8ea8");
-  hubGrad.addColorStop(0.55, "#2b4257");
-  hubGrad.addColorStop(1, "#101b26");
+  // Central rotor hub & shaft coupling cap
+  drawTurbineHub(ctx, cx, cy);
+}
+
+/**
+ * Draws the vertical central drive shaft, stepped bearing housings,
+ * and upper generator flange couplings.
+ */
+function drawTurbineShaft(ctx) {
+  const cx = GAME_CONFIG.turbineCenterX;
+  const cy = GAME_CONFIG.turbineCenterY;
+
+  // Main machined steel vertical shaft
+  const shaftGrad = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
+  shaftGrad.addColorStop(0, "#0e1924");
+  shaftGrad.addColorStop(0.28, "#4b6a82");
+  shaftGrad.addColorStop(0.5, "#6b8ea8");
+  shaftGrad.addColorStop(0.75, "#24394b");
+  shaftGrad.addColorStop(1, "#0b131c");
+  ctx.fillStyle = shaftGrad;
+  ctx.fillRect(cx - 26, 46, 52, cy - 46);
+
+  // Vertical specular steel reflection
+  ctx.fillStyle = "rgba(180, 232, 245, 0.22)";
+  ctx.fillRect(cx - 12, 46, 4, cy - 46);
+
+  // Stepped bearing collars and bolted shaft couplings
+  drawHorizontalFlange(ctx, cx - 54, 70, 108, 22, true);
+  drawHorizontalFlange(ctx, cx - 44, 150, 88, 18, true);
+  drawHorizontalFlange(ctx, cx - 38, 114, 76, 12, true);
+}
+
+function drawStatorGuideVanes(ctx, cx, cy, radius) {
+  const vaneCount = 16;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = "rgba(72, 108, 134, 0.55)";
+  ctx.lineWidth = 3;
+
+  for (let i = 0; i < vaneCount; i++) {
+    const angle = (i / vaneCount) * Math.PI * 2;
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(radius - 11, -3);
+    ctx.lineTo(radius, 4);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawTurbineHub(ctx, cx, cy) {
+  // Outer machined rotor hub
+  const hubGrad = ctx.createRadialGradient(cx - 12, cy - 12, 4, cx, cy, 42);
+  hubGrad.addColorStop(0, "#7ea3be");
+  hubGrad.addColorStop(0.5, "#2f495f");
+  hubGrad.addColorStop(1, "#0f1a24");
 
   ctx.beginPath();
-  ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
   ctx.fillStyle = hubGrad;
   ctx.fill();
   ctx.lineWidth = 2.5;
-  ctx.strokeStyle = "#4d6d87";
+  ctx.strokeStyle = "#567996";
   ctx.stroke();
 
-  // Hub center cap & indicator ring
+  // Hub coupling bolts (8 evenly spaced)
+  ctx.fillStyle = "#98bdd6";
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + gameState.turbineAngle;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * 29, cy + Math.sin(a) * 29, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Center shaft lock-cap & cyan telemetry ring
   ctx.beginPath();
-  ctx.arc(cx, cy, 14, 0, Math.PI * 2);
-  ctx.fillStyle = "#132331";
+  ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+  ctx.fillStyle = "#11212e";
   ctx.fill();
   ctx.strokeStyle = PALETTE.tealGlow;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.2;
   ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.tealBright;
+  ctx.fill();
 }
 
+/**
+ * Draws evenly spaced metallic turbine blades arranged in a circle
+ * around the central shaft using multi-shade steel bevels.
+ */
 function drawTurbineBlades(ctx, cx, cy, maxRadius, baseAngle) {
   const bladeCount = 8;
 
@@ -972,25 +1311,45 @@ function drawTurbineBlades(ctx, cx, cy, maxRadius, baseAngle) {
     ctx.save();
     ctx.rotate((i / bladeCount) * Math.PI * 2);
 
-    // Curved hydroelectric runner blade
-    const bladeGrad = ctx.createLinearGradient(28, -14, maxRadius, 18);
+    // Primary blade body (mid-to-light steel gradient)
+    const bladeGrad = ctx.createLinearGradient(34, -18, maxRadius, 20);
     bladeGrad.addColorStop(0, "#243b4d");
-    bladeGrad.addColorStop(0.5, "#3e627a");
-    bladeGrad.addColorStop(1, "#162a38");
+    bladeGrad.addColorStop(0.45, "#4c728d");
+    bladeGrad.addColorStop(0.85, "#2b4559");
+    bladeGrad.addColorStop(1, "#162936");
 
     ctx.fillStyle = bladeGrad;
     ctx.beginPath();
-    ctx.moveTo(28, -8);
-    ctx.quadraticCurveTo(maxRadius * 0.58, -22, maxRadius, -4);
-    ctx.lineTo(maxRadius - 4, 14);
-    ctx.quadraticCurveTo(maxRadius * 0.54, 4, 28, 12);
+    ctx.moveTo(34, -9);
+    ctx.quadraticCurveTo(maxRadius * 0.58, -24, maxRadius, -5);
+    ctx.lineTo(maxRadius - 3, 14);
+    ctx.quadraticCurveTo(maxRadius * 0.54, 4, 34, 12);
     ctx.closePath();
     ctx.fill();
 
-    // Subtle teal highlight along leading edge
-    ctx.strokeStyle = "rgba(108, 229, 240, 0.28)";
-    ctx.lineWidth = 1.2;
+    // Lower darker steel bevel face for metallic 3D depth
+    ctx.fillStyle = "rgba(10, 20, 29, 0.42)";
+    ctx.beginPath();
+    ctx.moveTo(34, 2);
+    ctx.quadraticCurveTo(maxRadius * 0.56, -4, maxRadius - 1, 5);
+    ctx.lineTo(maxRadius - 3, 14);
+    ctx.quadraticCurveTo(maxRadius * 0.54, 4, 34, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle cyan specular reflection along leading edge
+    ctx.strokeStyle = "rgba(108, 229, 240, 0.34)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(34, -9);
+    ctx.quadraticCurveTo(maxRadius * 0.58, -24, maxRadius, -5);
     ctx.stroke();
+
+    // Root blade collar pin
+    ctx.beginPath();
+    ctx.arc(44, 1, 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = "#6c8ea8";
+    ctx.fill();
 
     ctx.restore();
   }
@@ -1001,9 +1360,6 @@ function drawTurbineBlades(ctx, cx, cy, maxRadius, baseAngle) {
 /* --- 7.4 Metallic Platforms --------------------------------------------- */
 
 function drawMetallicPlatforms(ctx) {
-  // Rear steel maintenance catwalk spanning behind the draft tube
-  drawCatwalkBridge(ctx, 410, 474, 460, 18);
-
   // Left metallic service deck
   drawServiceDeck(ctx, 0, 492, 430, 32, true);
 
