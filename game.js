@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 9
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 10
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -7,7 +7,7 @@
      2. Viewport, Game State, Bobbin, Spool, Thread & Tension Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
-     5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8)
+     5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
      7. Update Logic & Thread Tension System (Phase 9)
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
@@ -57,6 +57,10 @@ const GAME_CONFIG = {
     invalidPullMaxPenalty: 36,
     invalidPullRecoveryRate: 24,
     invalidPullCooldown: 0.15
+  },
+  // Phase 10 spool thread consumption settings
+  spool: {
+    pixelsPerMeter: 6 // 1 spool meter per 6 logical pixels of wound arc
   }
 };
 
@@ -164,6 +168,8 @@ const gameState = {
     width: 60,
     remainingThread: 168,
     maxThread: 200,
+    consumedThread: 32,
+    isEmpty: false,
     collisionRadius: 42,
     threadExitPoint: {
       x: 416,
@@ -218,8 +224,11 @@ const hudElements = {
   lastRenderedTensionLabel: null,
   fogValue: null,
   fogFill: null,
+  spoolTrack: null,
   spoolValue: null,
   spoolFill: null,
+  lastRenderedSpoolRemaining: null,
+  lastRenderedSpoolEmpty: null,
   statusText: null,
   statusLed: null
 };
@@ -478,6 +487,12 @@ function handleCanvasMouseDown(event) {
   spawnClickPulse(pos.x, pos.y);
 
   const collision = updateBobbinInteraction();
+  if (gameState.spool.isEmpty) {
+    interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
+    setInteractionStatus("SPOOL EMPTY", "amber");
+    return;
+  }
+
   if (collision.hoveredPoint && startWinding(collision.hoveredPoint)) {
     interaction.statusHoldTimer = 0;
     return;
@@ -548,6 +563,12 @@ function handleCanvasMouseLeave() {
 
 function applyIdleInteractionStatus() {
   const interaction = gameState.interaction;
+  if (gameState.spool.isEmpty) {
+    interaction.state = "SPOOL_EMPTY";
+    setInteractionStatus("SPOOL EMPTY", "amber");
+    return;
+  }
+
   if (!interaction.isInside) {
     interaction.state = "READY_TO_WIND";
     setInteractionStatus("READY TO WIND", "teal");
@@ -750,7 +771,7 @@ function clearBobbinSelection() {
  * Returns true if winding started, or false if the starting point is invalid.
  */
 function startWinding(startPoint) {
-  if (!startPoint || !startPoint.active) {
+  if (!startPoint || !startPoint.active || gameState.spool.isEmpty || gameState.spool.remainingThread <= 0) {
     return false;
   }
 
@@ -775,7 +796,9 @@ function startWinding(startPoint) {
     if (!stepDir) {
       return false;
     }
-    addThreadPathPoint(startPoint);
+    if (!addThreadPathPoint(startPoint) || gameState.spool.isEmpty) {
+      return false;
+    }
     winding.direction = stepDir;
   }
 
@@ -794,7 +817,7 @@ function startWinding(startPoint) {
  */
 function updateWinding(mouseX, mouseY) {
   const winding = gameState.winding;
-  if (!winding.isWinding) {
+  if (!winding.isWinding || gameState.spool.isEmpty) {
     return;
   }
 
@@ -815,6 +838,9 @@ function updateWinding(mouseX, mouseY) {
 
     for (let i = 0; i < validation.nextPoints.length; i++) {
       addThreadPathPoint(validation.nextPoints[i]);
+      if (gameState.spool.isEmpty) {
+        return;
+      }
     }
   }
 
@@ -844,6 +870,12 @@ function stopWinding() {
 
   updateThreadPath();
 
+  if (gameState.spool.isEmpty) {
+    gameState.interaction.statusHoldTimer = 0;
+    setInteractionStatus("SPOOL EMPTY", "amber");
+    return;
+  }
+
   if (advanced) {
     gameState.interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
     setInteractionStatus("THREAD CONNECTED", "teal");
@@ -853,10 +885,84 @@ function stopWinding() {
 }
 
 /**
- * Appends a validated bobbin point to the continuous wound thread path.
+ * Calculates circular arc thread consumption (in spool meters) between two
+ * consecutive bobbin interaction points.
+ */
+function calculateThreadConsumption(fromPoint, toPoint) {
+  if (!fromPoint || !toPoint) {
+    return 0;
+  }
+
+  const count = gameState.bobbinPoints.length;
+  const dir = getWindingDirection(fromPoint.index, toPoint.index);
+  let arcLengthPx = 0;
+
+  if (dir && count > 0) {
+    const stepAngle = (Math.PI * 2) / count;
+    arcLengthPx = GAME_CONFIG.bobbinPointOrbitRadius * stepAngle;
+  } else {
+    arcLengthPx = Math.hypot(toPoint.x - fromPoint.x, toPoint.y - fromPoint.y);
+  }
+
+  const pxPerMeter = GAME_CONFIG.spool.pixelsPerMeter || 1;
+  return arcLengthPx / pxPerMeter;
+}
+
+/**
+ * Subtracts consumed thread from gameState.spool without allowing negative
+ * values, updates HUD, and halts winding safely when the spool empties.
+ */
+function consumeSpoolThread(amount) {
+  const spool = gameState.spool;
+  if (spool.isEmpty || !Number.isFinite(amount) || amount <= 0) {
+    return 0;
+  }
+
+  const actualConsumed = Math.min(spool.remainingThread, amount);
+  spool.remainingThread = Math.max(0, spool.remainingThread - actualConsumed);
+
+  if (spool.remainingThread <= 0.0001) {
+    spool.remainingThread = 0;
+    spool.isEmpty = true;
+  }
+
+  spool.consumedThread = Math.min(spool.maxThread, spool.maxThread - spool.remainingThread);
+  gameState.hud.spoolRemaining = spool.remainingThread;
+  gameState.hud.spoolCapacity = spool.maxThread;
+
+  updateSpoolHud();
+
+  if (spool.isEmpty) {
+    if (gameState.winding.isWinding) {
+      stopWinding();
+    } else {
+      gameState.interaction.statusHoldTimer = 0;
+      setInteractionStatus("SPOOL EMPTY", "amber");
+    }
+  }
+
+  return actualConsumed;
+}
+
+/**
+ * Appends a validated bobbin point to the continuous wound thread path
+ * and consumes the newly added arc segment from the spool.
  */
 function addThreadPathPoint(point) {
+  if (gameState.spool.isEmpty) {
+    return false;
+  }
+
   const winding = gameState.winding;
+  const prevPoint =
+    winding.woundPoints.length > 0
+      ? winding.woundPoints[winding.woundPoints.length - 1]
+      : null;
+
+  const consumptionAmount = prevPoint
+    ? calculateThreadConsumption(prevPoint, point)
+    : 0;
+
   winding.woundPoints.push({
     x: point.x,
     y: point.y,
@@ -867,6 +973,12 @@ function addThreadPathPoint(point) {
   winding.hasAdvancedThisDrag = true;
   selectBobbinPoint(point);
   updateThreadPath();
+
+  if (consumptionAmount > 0) {
+    consumeSpoolThread(consumptionAmount);
+  }
+
+  return true;
 }
 
 /**
@@ -2577,20 +2689,24 @@ function drawSpoolFlange(ctx, fx, fy, rx, ry, hasCenterHole) {
 }
 
 function drawSpoolExitPoint(ctx, ex, ey) {
+  const isEmpty = gameState.spool.isEmpty;
+
   // Metallic fairlead guide eyelet
   ctx.beginPath();
   ctx.arc(ex, ey, 5.5, 0, Math.PI * 2);
   ctx.fillStyle = "#162634";
   ctx.fill();
   ctx.lineWidth = 1.8;
-  ctx.strokeStyle = PALETTE.tealBright;
+  ctx.strokeStyle = isEmpty ? "#5c809c" : PALETTE.tealBright;
   ctx.stroke();
 
-  // Bright cyan thread tip resting in exit nozzle
-  ctx.beginPath();
-  ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
-  ctx.fillStyle = "#a8fbff";
-  ctx.fill();
+  if (!isEmpty) {
+    // Bright cyan thread tip resting in exit nozzle
+    ctx.beginPath();
+    ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
+    ctx.fillStyle = "#a8fbff";
+    ctx.fill();
+  }
 }
 
 /* --- 8.6 Phase 6: Bobbin Interaction Points & Highlights ---------------- */
@@ -3283,12 +3399,52 @@ function initHud() {
   hudElements.tensionMarker = document.getElementById("hudTensionMarker");
   hudElements.fogValue = document.getElementById("hudFogValue");
   hudElements.fogFill = document.getElementById("hudFogFill");
+  hudElements.spoolTrack = document.getElementById("hudSpoolTrack");
   hudElements.spoolValue = document.getElementById("hudSpoolValue");
   hudElements.spoolFill = document.getElementById("hudSpoolFill");
   hudElements.statusText = document.getElementById("hudStatusText");
   hudElements.statusLed = document.getElementById("hudStatusLed");
 
   syncHudDisplay();
+}
+
+/**
+ * Updates the spool HUD text, bar width, and aria-valuenow only when changed.
+ */
+function updateSpoolHud() {
+  const spool = gameState.spool;
+  const displayRemaining = spool.isEmpty
+    ? 0
+    : spool.remainingThread < 1
+      ? Math.ceil(spool.remainingThread)
+      : Math.round(spool.remainingThread);
+
+  if (
+    hudElements.lastRenderedSpoolRemaining === displayRemaining &&
+    hudElements.lastRenderedSpoolEmpty === spool.isEmpty
+  ) {
+    return;
+  }
+
+  hudElements.lastRenderedSpoolRemaining = displayRemaining;
+  hudElements.lastRenderedSpoolEmpty = spool.isEmpty;
+
+  const spoolRatio = spool.maxThread > 0
+    ? Math.max(0, Math.min(1, spool.remainingThread / spool.maxThread))
+    : 0;
+  const spoolPct = spool.isEmpty ? 0 : Math.round(spoolRatio * 100);
+
+  if (hudElements.spoolValue) {
+    hudElements.spoolValue.textContent = spool.isEmpty
+      ? `0 / ${spool.maxThread} m · EMPTY`
+      : `${displayRemaining} / ${spool.maxThread} m (${spoolPct}%)`;
+  }
+  if (hudElements.spoolFill) {
+    hudElements.spoolFill.style.width = `${spoolPct}%`;
+  }
+  if (hudElements.spoolTrack) {
+    hudElements.spoolTrack.setAttribute("aria-valuenow", String(spoolPct));
+  }
 }
 
 /**
@@ -3377,17 +3533,9 @@ function syncHudDisplay() {
     hudElements.fogFill.style.width = `${fogPct}%`;
   }
 
-  const spoolRatio = hud.spoolCapacity > 0
-    ? Math.max(0, Math.min(1, hud.spoolRemaining / hud.spoolCapacity))
-    : 0;
-  const spoolPct = Math.round(spoolRatio * 100);
-  if (hudElements.spoolValue) {
-    hudElements.spoolValue.textContent =
-      `${hud.spoolRemaining} / ${hud.spoolCapacity} m (${spoolPct}%)`;
-  }
-  if (hudElements.spoolFill) {
-    hudElements.spoolFill.style.width = `${spoolPct}%`;
-  }
+  hudElements.lastRenderedSpoolRemaining = null;
+  hudElements.lastRenderedSpoolEmpty = null;
+  updateSpoolHud();
 
   if (hudElements.statusText) {
     hudElements.statusText.textContent = hud.statusText;
