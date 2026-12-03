@@ -84,7 +84,7 @@ const GAME_CONFIG = {
     {
       id: "level-02",
       label: "LEVEL 02",
-      difficulty: "INTERMEDIATE",
+      difficulty: "BEGINNER",
       objectiveId: "intermediate-seam",
       timerSeconds: 105,
       spoolCapacity: 160,
@@ -93,11 +93,74 @@ const GAME_CONFIG = {
     {
       id: "level-03",
       label: "LEVEL 03",
-      difficulty: "ADVANCED",
+      difficulty: "EASY",
       objectiveId: "advanced-seam",
       timerSeconds: 90,
       spoolCapacity: 120,
       startingThread: 120
+    },
+    {
+      id: "level-04",
+      label: "LEVEL 04",
+      difficulty: "EASY",
+      objectiveId: "easy-circuit-seam",
+      timerSeconds: 85,
+      spoolCapacity: 105,
+      startingThread: 87
+    },
+    {
+      id: "level-05",
+      label: "LEVEL 05",
+      difficulty: "INTERMEDIATE",
+      objectiveId: "intermediate-reverse-seam",
+      timerSeconds: 80,
+      spoolCapacity: 115,
+      startingThread: 93
+    },
+    {
+      id: "level-06",
+      label: "LEVEL 06",
+      difficulty: "INTERMEDIATE",
+      objectiveId: "intermediate-return-seam",
+      timerSeconds: 75,
+      spoolCapacity: 120,
+      startingThread: 98
+    },
+    {
+      id: "level-07",
+      label: "LEVEL 07",
+      difficulty: "HARD",
+      objectiveId: "hard-reversal-seam",
+      timerSeconds: 70,
+      spoolCapacity: 125,
+      startingThread: 103
+    },
+    {
+      id: "level-08",
+      label: "LEVEL 08",
+      difficulty: "HARD",
+      objectiveId: "hard-multi-run-seam",
+      timerSeconds: 65,
+      spoolCapacity: 130,
+      startingThread: 108
+    },
+    {
+      id: "level-09",
+      label: "LEVEL 09",
+      difficulty: "ADVANCED",
+      objectiveId: "advanced-double-route-seam",
+      timerSeconds: 60,
+      spoolCapacity: 135,
+      startingThread: 113
+    },
+    {
+      id: "level-10",
+      label: "LEVEL 10",
+      difficulty: "ADVANCED",
+      objectiveId: "advanced-three-run-seam",
+      timerSeconds: 55,
+      spoolCapacity: 150,
+      startingThread: 124
     }
   ],
   // Phase 16 ordered seam objectives; patterns reference stable bobbin point IDs.
@@ -146,6 +209,161 @@ const GAME_CONFIG = {
           "bobbin-pt-6",
           "bobbin-pt-7",
           "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4"
+        ]
+      },
+      {
+        id: "easy-circuit-seam",
+        title: "EASY EXTENDED CIRCUIT",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5"
+        ]
+      },
+      {
+        id: "intermediate-reverse-seam",
+        title: "INTERMEDIATE REVERSE CIRCUIT",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4"
+        ]
+      },
+      {
+        id: "intermediate-return-seam",
+        title: "INTERMEDIATE RETURN ROUTE",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5"
+        ]
+      },
+      {
+        id: "hard-reversal-seam",
+        title: "HARD CIRCUIT REVERSAL",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8"
+        ]
+      },
+      {
+        id: "hard-multi-run-seam",
+        title: "HARD MULTI-RUN CIRCUIT",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5"
+        ]
+      },
+      {
+        id: "advanced-double-route-seam",
+        title: "ADVANCED DOUBLE ROUTE",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-8"
+        ]
+      },
+      {
+        id: "advanced-three-run-seam",
+        title: "ADVANCED THREE-RUN CIRCUIT",
+        requiredPattern: [
+          "bobbin-pt-1",
+          "bobbin-pt-2",
+          "bobbin-pt-3",
+          "bobbin-pt-4",
+          "bobbin-pt-5",
+          "bobbin-pt-6",
+          "bobbin-pt-7",
+          "bobbin-pt-8",
+          "bobbin-pt-1",
+          "bobbin-pt-8",
+          "bobbin-pt-7",
+          "bobbin-pt-6",
+          "bobbin-pt-5",
+          "bobbin-pt-4",
+          "bobbin-pt-3",
+          "bobbin-pt-2",
           "bobbin-pt-1",
           "bobbin-pt-2",
           "bobbin-pt-3",
@@ -528,6 +746,112 @@ const hudElements = {
   statusLed: null
 };
 
+function validateCampaignConfiguration(config = GAME_CONFIG) {
+  const invalid = (message) => {
+    throw new Error(`Invalid campaign configuration: ${message}`);
+  };
+
+  if (!config || typeof config !== "object") {
+    invalid("configuration must be an object.");
+  }
+  if (!Array.isArray(config.levels) || config.levels.length !== 10) {
+    invalid("exactly 10 levels must be configured.");
+  }
+  if (
+    config.bobbinPointCount !== 8 ||
+    !config.objectives ||
+    !Array.isArray(config.objectives.patterns)
+  ) {
+    invalid("the existing 8 bobbin points and objective patterns must be configured.");
+  }
+
+  const pointIds = new Set(
+    Array.from(
+      { length: config.bobbinPointCount },
+      (_, index) => `bobbin-pt-${index + 1}`
+    )
+  );
+  const patternsById = new Map();
+  for (const pattern of config.objectives.patterns) {
+    if (!pattern || typeof pattern.id !== "string" || pattern.id.trim() === "") {
+      invalid("every objective must have a non-empty ID.");
+    }
+    if (patternsById.has(pattern.id)) {
+      invalid(`duplicate objective ID "${pattern.id}".`);
+    }
+    if (!Array.isArray(pattern.requiredPattern) || pattern.requiredPattern.length === 0) {
+      invalid(`objective "${pattern.id}" must have a non-empty pattern.`);
+    }
+    if (pattern.requiredPattern.some((pointId) => !pointIds.has(pointId))) {
+      invalid(`objective "${pattern.id}" references an unknown bobbin point.`);
+    }
+    patternsById.set(pattern.id, pattern);
+  }
+
+  if (
+    config.objectives.initialObjectiveId &&
+    !patternsById.has(config.objectives.initialObjectiveId)
+  ) {
+    invalid("the initial objective reference does not exist.");
+  }
+
+  const expectedDifficulties = [
+    "BEGINNER",
+    "BEGINNER",
+    "EASY",
+    "EASY",
+    "INTERMEDIATE",
+    "INTERMEDIATE",
+    "HARD",
+    "HARD",
+    "ADVANCED",
+    "ADVANCED"
+  ];
+  const levelIds = new Set();
+  const referencedObjectiveIds = new Set();
+  for (let index = 0; index < config.levels.length; index++) {
+    const level = config.levels[index];
+    if (!level || typeof level.id !== "string" || level.id.trim() === "") {
+      invalid(`level ${index + 1} must have a non-empty ID.`);
+    }
+    if (levelIds.has(level.id)) {
+      invalid(`duplicate level ID "${level.id}".`);
+    }
+    levelIds.add(level.id);
+
+    const expectedLabel = `LEVEL ${String(index + 1).padStart(2, "0")}`;
+    if (level.label !== expectedLabel) {
+      invalid(`level ${index + 1} must use label "${expectedLabel}".`);
+    }
+    if (level.difficulty !== expectedDifficulties[index]) {
+      invalid(`level ${index + 1} has an incorrect difficulty group.`);
+    }
+    if (typeof level.objectiveId !== "string" || !patternsById.has(level.objectiveId)) {
+      invalid(`level "${level.id}" references a missing objective.`);
+    }
+    if (referencedObjectiveIds.has(level.objectiveId)) {
+      invalid(`objective "${level.objectiveId}" is assigned to more than one level.`);
+    }
+    referencedObjectiveIds.add(level.objectiveId);
+
+    if (!Number.isFinite(level.timerSeconds) || level.timerSeconds <= 0) {
+      invalid(`level "${level.id}" must have a positive finite timer.`);
+    }
+    if (!Number.isFinite(level.spoolCapacity) || level.spoolCapacity <= 0) {
+      invalid(`level "${level.id}" must have a positive finite spool capacity.`);
+    }
+    if (
+      !Number.isFinite(level.startingThread) ||
+      level.startingThread <= 0 ||
+      level.startingThread > level.spoolCapacity
+    ) {
+      invalid(`level "${level.id}" has an invalid starting thread amount.`);
+    }
+  }
+
+  return true;
+}
+
 /* ==========================================================================
    3. Initialization & Event Listeners
    ========================================================================== */
@@ -537,6 +861,8 @@ const hudElements = {
  * resize handling, and starts the requestAnimationFrame loop.
  */
 function initGame() {
+  validateCampaignConfiguration();
+
   const canvas = document.getElementById("gameCanvas");
   if (!canvas) {
     return;
@@ -3109,11 +3435,74 @@ function render() {
   drawSubtleLighting(ctx);
   drawAtmosphere(ctx);
   drawDriftingFog(ctx);
+  drawTurbineStatusIndicator(ctx);
   drawVisualEffectParticles(ctx);
   drawClickPulses(ctx);
   drawCustomCursor(ctx);
 
   endLogicalFrame(ctx);
+}
+
+function drawTurbineStatusIndicator(ctx) {
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PLAYING) {
+    return;
+  }
+
+  const labels = [];
+  if (
+    GAME_CONFIG.torqueSurges.enabled &&
+    gameState.torqueSurge.enabled &&
+    gameState.torqueSurge.phase === "active"
+  ) {
+    labels.push({ text: "SURGE", color: PALETTE.amberGlow });
+  }
+  if (gameState.turbine.isBackspinning) {
+    labels.push({ text: "BACKSPIN", color: PALETTE.tealBright });
+  }
+  if (labels.length === 0 || !Number.isFinite(viewport.scale) || viewport.scale <= 0) {
+    return;
+  }
+
+  const inverseScale = 1 / viewport.scale;
+  const rowHeight = 22;
+  const rowGap = 3;
+  const paddingY = 5;
+  const width = 104;
+  const height = paddingY * 2 + labels.length * rowHeight + (labels.length - 1) * rowGap;
+  const top = -height / 2;
+  const x = GAME_CONFIG.turbineCenterX + 230;
+  const y = GAME_CONFIG.turbineCenterY;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(inverseScale, inverseScale);
+
+  ctx.beginPath();
+  ctx.roundRect(0, top, width, height, 5);
+  ctx.fillStyle = "rgba(6, 14, 22, 0.94)";
+  ctx.shadowColor = labels[0].color;
+  ctx.shadowBlur = 9;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = labels.length > 1
+    ? "rgba(143, 166, 177, 0.68)"
+    : labels[0].color;
+  ctx.stroke();
+
+  ctx.font = "700 12px Consolas, 'Cascadia Mono', monospace";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i < labels.length; i++) {
+    const rowY = top + paddingY + i * (rowHeight + rowGap);
+    ctx.beginPath();
+    ctx.arc(11, rowY + rowHeight / 2, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = labels[i].color;
+    ctx.fill();
+
+    ctx.fillStyle = "#d9ebf5";
+    ctx.fillText(labels[i].text, 21, rowY + rowHeight / 2);
+  }
+  ctx.restore();
 }
 
 function drawVisualEffectParticles(ctx) {
