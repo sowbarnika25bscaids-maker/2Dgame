@@ -1,16 +1,16 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 4
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 5
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
      1. Configuration & Color Palette
-     2. Viewport, Game State & HUD References
+     2. Viewport, Game State, Bobbin & Spool Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction & Mouse Tracking (Phase 3)
      6. Main Game Loop & Delta Time
      7. Update Logic
-     8. Render Pipeline, Environment, Turbine & Cursor Drawing
+     8. Render Pipeline, Environment, Turbine, Bobbin & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
    ========================================================================== */
@@ -109,6 +109,36 @@ const gameState = {
     clickCount: 0,
     clickPulses: [],
     statusHoldTimer: 0
+  },
+  // Phase 5 preparation data structures (bobbin assembly & thread spool)
+  bobbin: {
+    x: 640,
+    y: 512,
+    radius: 44,
+    drumRadius: 27,
+    width: 132,
+    rotation: 0,
+    collisionRadius: 56,
+    interactionPoints: {
+      center: { x: 640, y: 512 },
+      leftAnchor: { x: 586, y: 512 },
+      rightAnchor: { x: 694, y: 512 },
+      topAttach: { x: 640, y: 485 },
+      bottomAttach: { x: 640, y: 539 }
+    }
+  },
+  spool: {
+    x: 382,
+    y: 444,
+    radius: 34,
+    width: 60,
+    remainingThread: 168,
+    maxThread: 200,
+    collisionRadius: 42,
+    threadExitPoint: {
+      x: 416,
+      y: 432
+    }
   }
 };
 
@@ -542,7 +572,7 @@ function updateInteraction(dt) {
 
 /**
  * Renders one complete frame of the hydroelectric turbine pit environment,
- * detailed Phase 4 turbine machinery, and Phase 3 cursor/click feedback.
+ * Phase 4 turbine machinery, Phase 5 bobbin & spool, and Phase 3 cursor/clicks.
  */
 function render() {
   const ctx = viewport.ctx;
@@ -558,6 +588,8 @@ function render() {
   drawMechanicalSupports(ctx);
   drawTurbine(ctx);
   drawMetallicPlatforms(ctx);
+  drawThreadSpool(ctx);
+  drawBobbin(ctx);
   drawIndustrialPipes(ctx, "foreground");
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
@@ -1467,6 +1499,413 @@ function drawServiceDeck(ctx, x, y, width, height, isLeft) {
   }
 }
 
+/* --- 8.5 Phase 5: Bobbin Assembly & Thread Spool ------------------------ */
+
+/**
+ * Draws the central mechanical bobbin assembly mounted across the pit:
+ * foreground mounting crossbar, circular bearing brackets, horizontal shaft,
+ * left/right circular side plates, and central machined steel drum.
+ */
+function drawBobbin(ctx) {
+  const bobbin = gameState.bobbin;
+  const cx = bobbin.x;
+  const cy = bobbin.y;
+  const halfW = bobbin.width * 0.5;
+
+  // Foreground steel mounting beam bridging left and right service decks
+  const beamGrad = ctx.createLinearGradient(0, cy + 32, 0, cy + 48);
+  beamGrad.addColorStop(0, "#324c63");
+  beamGrad.addColorStop(0.5, "#1b2d3d");
+  beamGrad.addColorStop(1, "#0b141d");
+  ctx.fillStyle = beamGrad;
+  ctx.fillRect(424, cy + 32, 432, 16);
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(424, cy + 32, 432, 16);
+
+  // Bolted end-plates anchoring the bobbin beam to both decks
+  drawVerticalFlange(ctx, 424, cy + 28, 14, 24, true);
+  drawVerticalFlange(ctx, 842, cy + 28, 14, 24, true);
+
+  // Circular bearing mounting brackets & pedestals on left and right sides
+  drawBobbinMountingBracket(ctx, cx - halfW - 14, cy, cy + 32);
+  drawBobbinMountingBracket(ctx, cx + halfW + 14, cy, cy + 32);
+
+  // Central horizontal bobbin shaft
+  drawBobbinShaft(ctx, cx, cy, bobbin.width);
+
+  // Left circular side plate (behind drum for 3D cylindrical depth)
+  drawBobbinSidePlates(ctx, cx, cy, bobbin.width, bobbin.radius, bobbin.rotation, "left");
+
+  // Central machined steel cylindrical bobbin drum
+  drawBobbinDrum(ctx, cx, cy, bobbin.width - 20, bobbin.drumRadius);
+
+  // Right circular side plate (foreground flange face)
+  drawBobbinSidePlates(ctx, cx, cy, bobbin.width, bobbin.radius, bobbin.rotation, "right");
+}
+
+function drawBobbinMountingBracket(ctx, x, shaftY, baseY) {
+  // Vertical mounting pedestal from foreground beam up to bearing collar
+  const pedGrad = ctx.createLinearGradient(x - 10, 0, x + 10, 0);
+  pedGrad.addColorStop(0, "#101b26");
+  pedGrad.addColorStop(0.45, "#3a566e");
+  pedGrad.addColorStop(1, "#0d161f");
+  ctx.fillStyle = pedGrad;
+  ctx.fillRect(x - 10, shaftY, 20, baseY - shaftY);
+
+  // Bolted pedestal foot flange
+  drawHorizontalFlange(ctx, x - 16, baseY - 6, 32, 8, true);
+
+  // Circular pillow-block bearing housing around shaft
+  const ringGrad = ctx.createRadialGradient(x - 4, shaftY - 4, 2, x, shaftY, 17);
+  ringGrad.addColorStop(0, "#5c7e99");
+  ringGrad.addColorStop(0.65, "#283e52");
+  ringGrad.addColorStop(1, "#101b26");
+  ctx.beginPath();
+  ctx.arc(x, shaftY, 17, 0, Math.PI * 2);
+  ctx.fillStyle = ringGrad;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#6c8ea8";
+  ctx.stroke();
+
+  // Bearing cap bolts
+  ctx.fillStyle = "#9abfd8";
+  ctx.beginPath();
+  ctx.arc(x - 9, shaftY - 8, 1.8, 0, Math.PI * 2);
+  ctx.arc(x + 9, shaftY - 8, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/**
+ * Draws the central horizontal steel shaft passing through the bobbin
+ * with stepped collars and machined end caps.
+ */
+function drawBobbinShaft(ctx, cx, cy, width) {
+  const shaftHalfLen = width * 0.5 + 32;
+  const shaftRadius = 8;
+
+  const shaftGrad = ctx.createLinearGradient(0, cy - shaftRadius, 0, cy + shaftRadius);
+  shaftGrad.addColorStop(0, "#0f1a24");
+  shaftGrad.addColorStop(0.3, "#7da3bf");
+  shaftGrad.addColorStop(0.55, "#425f78");
+  shaftGrad.addColorStop(1, "#0b131c");
+
+  ctx.fillStyle = shaftGrad;
+  ctx.fillRect(cx - shaftHalfLen, cy - shaftRadius, shaftHalfLen * 2, shaftRadius * 2);
+
+  // Crisp top highlight along the axle
+  ctx.fillStyle = "rgba(200, 238, 248, 0.35)";
+  ctx.fillRect(cx - shaftHalfLen, cy - shaftRadius + 2, shaftHalfLen * 2, 1.5);
+
+  // Machined shaft end caps
+  drawVerticalFlange(ctx, cx - shaftHalfLen - 4, cy - 10, 6, 20, false);
+  drawVerticalFlange(ctx, cx + shaftHalfLen - 2, cy - 10, 6, 20, false);
+}
+
+function drawBobbinDrum(ctx, cx, cy, drumWidth, drumRadius) {
+  const leftX = cx - drumWidth * 0.5;
+
+  // Steel-grey cylindrical core gradient
+  const drumGrad = ctx.createLinearGradient(0, cy - drumRadius, 0, cy + drumRadius);
+  drumGrad.addColorStop(0, "#12202d");
+  drumGrad.addColorStop(0.22, "#4f708a");
+  drumGrad.addColorStop(0.38, "#6f93ad");
+  drumGrad.addColorStop(0.68, "#2a4154");
+  drumGrad.addColorStop(1, "#0c1620");
+
+  ctx.fillStyle = drumGrad;
+  ctx.fillRect(leftX, cy - drumRadius, drumWidth, drumRadius * 2);
+
+  // Machined thread-guide grooves along the steel cylinder
+  ctx.strokeStyle = "rgba(8, 16, 24, 0.48)";
+  ctx.lineWidth = 1.5;
+  for (let gx = leftX + 12; gx < leftX + drumWidth - 6; gx += 11) {
+    ctx.beginPath();
+    ctx.moveTo(gx, cy - drumRadius + 2);
+    ctx.lineTo(gx, cy + drumRadius - 2);
+    ctx.stroke();
+  }
+
+  // Subtle cyan calibration ring at drum center (thread attachment reference)
+  ctx.strokeStyle = "rgba(92, 224, 236, 0.45)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - drumRadius + 1);
+  ctx.lineTo(cx, cy + drumRadius - 1);
+  ctx.stroke();
+
+  // Top cylindrical specular edge
+  ctx.fillStyle = "rgba(180, 232, 245, 0.28)";
+  ctx.fillRect(leftX, cy - drumRadius + 2, drumWidth, 2);
+}
+
+/**
+ * Draws the left and right circular bobbin side plates with metallic outer rims,
+ * recessed flange faces, and rotating mechanical bolt details.
+ */
+function drawBobbinSidePlates(ctx, cx, cy, width, radius, rotation, side = "all") {
+  const plateOffset = width * 0.5 - 8;
+
+  if (side === "left" || side === "all") {
+    drawSingleBobbinPlate(ctx, cx - plateOffset, cy, 13, radius, rotation, false);
+  }
+  if (side === "right" || side === "all") {
+    drawSingleBobbinPlate(ctx, cx + plateOffset, cy, 14, radius, rotation, true);
+  }
+}
+
+function drawSingleBobbinPlate(ctx, px, py, rx, ry, rotation, isFrontFace) {
+  ctx.save();
+  ctx.translate(px, py);
+
+  // Outer metallic rim thickness (extruded cylinder edge)
+  ctx.beginPath();
+  ctx.ellipse(isFrontFace ? -4 : 4, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#162634";
+  ctx.fill();
+
+  // Main circular steel plate face
+  const plateGrad = ctx.createLinearGradient(-rx, -ry, rx, ry);
+  plateGrad.addColorStop(0, "#5e819c");
+  plateGrad.addColorStop(0.5, "#2b4257");
+  plateGrad.addColorStop(1, "#13212e");
+
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = plateGrad;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#7da3bf";
+  ctx.stroke();
+
+  // Recessed inner flange groove
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx * 0.72, ry * 0.78, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#1a2c3b";
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(92, 224, 236, 0.3)";
+  ctx.stroke();
+
+  // Mechanical bolt pattern around the flange
+  const boltCount = 6;
+  ctx.fillStyle = "#8cb2cc";
+  for (let i = 0; i < boltCount; i++) {
+    const a = rotation + (i / boltCount) * Math.PI * 2;
+    const bx = Math.cos(a) * (rx * 0.56);
+    const by = Math.sin(a) * (ry * 0.68);
+    ctx.beginPath();
+    ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Raised central hub boss around the bobbin shaft
+  if (isFrontFace) {
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.42, 13, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#365169";
+    ctx.fill();
+    ctx.strokeStyle = "#7da3bf";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Shaft end bore highlight
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.2, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#5c809c";
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the separate thread spool assembly near the bobbin:
+ * metallic spool holder, left/right circular spool sides, layered cyan thread,
+ * central spool hole, and thread exit guide point.
+ */
+function drawThreadSpool(ctx) {
+  const spool = gameState.spool;
+  const sx = spool.x;
+  const sy = spool.y;
+  const fillRatio = spool.maxThread > 0
+    ? Math.max(0, Math.min(1, spool.remainingThread / spool.maxThread))
+    : 0;
+
+  // Metallic holder bracket bolted to the left service deck
+  drawSpoolHolder(ctx, sx, sy, spool.width, spool.radius);
+
+  // Left circular spool side (rear flange)
+  drawSpoolFlange(ctx, sx - spool.width * 0.4, sy, 9, spool.radius, false);
+
+  // Wound cyan thread layers around the cylindrical core
+  drawSpoolThreadLayers(ctx, sx, sy, spool.width * 0.8, spool.radius, fillRatio);
+
+  // Right circular spool side (front flange with central spool hole)
+  drawSpoolFlange(ctx, sx + spool.width * 0.4, sy, 10, spool.radius, true);
+
+  // Thread exit nozzle & cyan leader indicator
+  drawSpoolExitPoint(ctx, spool.threadExitPoint.x, spool.threadExitPoint.y);
+}
+
+/**
+ * Draws the metallic spool holder stand and yoke arms mounted on the deck.
+ */
+function drawSpoolHolder(ctx, x, y, width, radius) {
+  const deckTopY = 492;
+  const halfSpan = width * 0.5 + 8;
+
+  // Bolted steel mounting base on top of the left service deck
+  const baseGrad = ctx.createLinearGradient(0, deckTopY - 10, 0, deckTopY);
+  baseGrad.addColorStop(0, "#3b566e");
+  baseGrad.addColorStop(1, "#162431");
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(x - halfSpan - 6, deckTopY - 10, (halfSpan + 6) * 2, 10);
+  ctx.strokeStyle = "rgba(131, 169, 196, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - halfSpan - 6, deckTopY - 10, (halfSpan + 6) * 2, 10);
+  drawBoltRow(ctx, x - halfSpan, deckTopY - 5, halfSpan * 2, 0, 2);
+
+  // Left & right vertical yoke support arms
+  const armXs = [x - halfSpan + 2, x + halfSpan - 8];
+  for (let i = 0; i < armXs.length; i++) {
+    const ax = armXs[i];
+    const armGrad = ctx.createLinearGradient(ax, 0, ax + 6, 0);
+    armGrad.addColorStop(0, "#192a38");
+    armGrad.addColorStop(0.5, "#466580");
+    armGrad.addColorStop(1, "#13212e");
+    ctx.fillStyle = armGrad;
+    ctx.fillRect(ax, y - 4, 6, deckTopY - 10 - (y - 4));
+
+    // Axle bearing ring at top of yoke arm
+    ctx.beginPath();
+    ctx.arc(ax + 3, y, 7, 0, Math.PI * 2);
+    ctx.fillStyle = "#355068";
+    ctx.fill();
+    ctx.strokeStyle = "#7da3bf";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
+  // Horizontal central spindle rod supporting the spool
+  ctx.fillStyle = "#5c809c";
+  ctx.fillRect(x - halfSpan, y - 3, halfSpan * 2, 6);
+
+  // Small bracket arm reaching up to the thread exit guide
+  const exit = gameState.spool.threadExitPoint;
+  ctx.strokeStyle = "#3c5870";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x + halfSpan - 5, y - 2);
+  ctx.lineTo(exit.x, exit.y);
+  ctx.stroke();
+}
+
+/**
+ * Draws the cylindrical spool core and stacked cyan/teal thread layers
+ * scaled smoothly by the remaining thread ratio.
+ */
+function drawSpoolThreadLayers(ctx, x, y, bodyWidth, maxFlangeRadius, fillRatio) {
+  const leftX = x - bodyWidth * 0.5;
+  const coreRadius = 11;
+  const maxThreadRadius = maxFlangeRadius - 5;
+  const activeRadius = coreRadius + (maxThreadRadius - coreRadius) * fillRatio;
+
+  // Inner steel spool barrel
+  ctx.fillStyle = "#182836";
+  ctx.fillRect(leftX, y - coreRadius, bodyWidth, coreRadius * 2);
+
+  if (fillRatio <= 0) {
+    return;
+  }
+
+  // Cyan/teal wound thread cylinder shading
+  const threadGrad = ctx.createLinearGradient(0, y - activeRadius, 0, y + activeRadius);
+  threadGrad.addColorStop(0, "#0e4d5c");
+  threadGrad.addColorStop(0.24, "#5ce0ec");
+  threadGrad.addColorStop(0.4, "#8ff7ff");
+  threadGrad.addColorStop(0.7, "#249dad");
+  threadGrad.addColorStop(1, "#09323d");
+
+  ctx.fillStyle = threadGrad;
+  ctx.fillRect(leftX, y - activeRadius, bodyWidth, activeRadius * 2);
+
+  // Individual vertical thread coil texture lines across spool width
+  ctx.strokeStyle = "rgba(8, 46, 58, 0.45)";
+  ctx.lineWidth = 1;
+  for (let tx = leftX + 3; tx < leftX + bodyWidth - 2; tx += 4) {
+    ctx.beginPath();
+    ctx.moveTo(tx, y - activeRadius + 1);
+    ctx.lineTo(tx, y + activeRadius - 1);
+    ctx.stroke();
+  }
+
+  // Layered concentric edge rings showing stacked thread depth
+  ctx.strokeStyle = "rgba(143, 247, 255, 0.35)";
+  ctx.lineWidth = 1;
+  for (let r = coreRadius + 4; r < activeRadius; r += 4.5) {
+    ctx.beginPath();
+    ctx.moveTo(leftX, y - r);
+    ctx.lineTo(leftX + bodyWidth, y - r);
+    ctx.stroke();
+  }
+}
+
+function drawSpoolFlange(ctx, fx, fy, rx, ry, hasCenterHole) {
+  ctx.save();
+  ctx.translate(fx, fy);
+
+  const flangeGrad = ctx.createLinearGradient(-rx, -ry, rx, ry);
+  flangeGrad.addColorStop(0, "#5c809c");
+  flangeGrad.addColorStop(0.5, "#283f52");
+  flangeGrad.addColorStop(1, "#121f2b");
+
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = flangeGrad;
+  ctx.fill();
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = "#7da3bf";
+  ctx.stroke();
+
+  if (hasCenterHole) {
+    // Central spool hole bore
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.42, 10, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#08121b";
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#5c809c";
+    ctx.stroke();
+
+    // Spindle pin center tip
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.22, 4.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#8cb2cc";
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawSpoolExitPoint(ctx, ex, ey) {
+  // Metallic fairlead guide eyelet
+  ctx.beginPath();
+  ctx.arc(ex, ey, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = "#162634";
+  ctx.fill();
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = PALETTE.tealBright;
+  ctx.stroke();
+
+  // Bright cyan thread tip resting in exit nozzle
+  ctx.beginPath();
+  ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
+  ctx.fillStyle = "#a8fbff";
+  ctx.fill();
+}
+
 /* --- 7.5 Water / Dark Tailrace Sump Area -------------------------------- */
 
 function drawWaterArea(ctx) {
@@ -1583,6 +2022,10 @@ function drawSubtleLighting(ctx) {
   const pulse = 0.65 + Math.sin(gameState.elapsedTime * 2.0) * 0.25;
   drawPointGlow(ctx, 418, 486, 26, `rgba(226, 162, 59, ${0.28 * pulse})`);
   drawPointGlow(ctx, 862, 486, 26, `rgba(226, 162, 59, ${0.28 * pulse})`);
+
+  // Soft cyan accent glows around Phase 5 spool and bobbin assembly
+  drawPointGlow(ctx, gameState.spool.x, gameState.spool.y, 70, "rgba(45, 179, 196, 0.12)");
+  drawPointGlow(ctx, gameState.bobbin.x, gameState.bobbin.y, 95, "rgba(45, 179, 196, 0.1)");
 
   ctx.restore();
 }
