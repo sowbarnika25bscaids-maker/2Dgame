@@ -1,16 +1,16 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 6
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 7
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
      1. Configuration & Color Palette
-     2. Viewport, Game State, Bobbin & Spool Data
+     2. Viewport, Game State, Bobbin, Spool & Thread Data
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking & Bobbin Collision (Phase 3 & 6)
      6. Main Game Loop & Delta Time
      7. Update Logic
-     8. Render Pipeline, Environment, Turbine, Bobbin & Cursor Drawing
+     8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
    ========================================================================== */
@@ -149,6 +149,19 @@ const gameState = {
       x: 416,
       y: 432
     }
+  },
+  // Phase 7 thread system connecting spool exit point to a valid bobbin point
+  thread: {
+    startX: 0,
+    startY: 0,
+    endX: 0,
+    endY: 0,
+    points: [],
+    color: "#5ce0ec",
+    thickness: 2.6,
+    isConnected: false,
+    isVisible: true,
+    targetPointId: "bobbin-pt-8"
   }
 };
 
@@ -191,6 +204,7 @@ function initGame() {
 
   initAmbientParticles();
   createBobbinInteractionPoints();
+  initializeThread();
   initHud();
   resizeCanvas();
   initInteraction();
@@ -725,6 +739,7 @@ function update(dt) {
 
   updateInteraction(dt);
   updateBobbinInteraction();
+  updateThreadPath();
 }
 
 /**
@@ -776,6 +791,7 @@ function render() {
   drawThreadSpool(ctx);
   drawBobbin(ctx);
   drawBobbinInteractionPoints(ctx);
+  drawThread(ctx);
   drawIndustrialPipes(ctx, "foreground");
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
@@ -2218,6 +2234,176 @@ function drawInteractionHighlight(ctx, point, pulse = 0.5) {
   ctx.arc(0, 0, point.selected ? 5.2 : 4.6, 0, Math.PI * 2);
   ctx.fillStyle = point.selected ? "#e8feff" : "#a8fbff";
   ctx.fill();
+
+  ctx.restore();
+}
+
+/* --- 8.7 Phase 7: Thread System & Visual Rendering ---------------------- */
+
+/**
+ * Initializes the thread data structure and builds the initial
+ * spool-to-bobbin thread path.
+ */
+function initializeThread() {
+  const thread = gameState.thread;
+  thread.color = PALETTE.tealBright;
+  thread.thickness = 2.6;
+  thread.isVisible = true;
+  thread.targetPointId = thread.targetPointId || "bobbin-pt-8";
+  updateThreadPath();
+}
+
+/**
+ * Returns the logical coordinates of the thread origin at the spool exit point.
+ */
+function getThreadStartPoint() {
+  const exit = gameState.spool.threadExitPoint;
+  return { x: exit.x, y: exit.y };
+}
+
+/**
+ * Returns the logical coordinates of the connected active bobbin interaction point.
+ */
+function getThreadEndPoint() {
+  const points = gameState.bobbinPoints;
+  const preferredId = gameState.thread.targetPointId;
+
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].id === preferredId && points[i].active) {
+      return { x: points[i].x, y: points[i].y, id: points[i].id };
+    }
+  }
+
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].active) {
+      return { x: points[i].x, y: points[i].y, id: points[i].id };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Rebuilds the ordered thread path array from the spool exit point
+ * to the connected bobbin interaction point with a natural gentle sag.
+ */
+function updateThreadPath() {
+  const thread = gameState.thread;
+  const start = getThreadStartPoint();
+  const end = getThreadEndPoint();
+
+  thread.startX = start.x;
+  thread.startY = start.y;
+
+  if (!end) {
+    thread.isConnected = false;
+    thread.endX = start.x;
+    thread.endY = start.y;
+    thread.points = [{ x: start.x, y: start.y }];
+    return;
+  }
+
+  thread.isConnected = true;
+  thread.endX = end.x;
+  thread.endY = end.y;
+
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const span = Math.sqrt(dx ** 2 + dy ** 2);
+
+  // Subtle industrial catenary slack + gentle ambient shimmer
+  const sag = Math.min(20, span * 0.085) + Math.sin(gameState.elapsedTime * 1.5) * 1.2;
+  const ctrlX = (start.x + end.x) * 0.5;
+  const ctrlY = (start.y + end.y) * 0.5 + sag;
+
+  const segmentCount = 14;
+  const pathPoints = [];
+
+  for (let i = 0; i <= segmentCount; i++) {
+    const t = i / segmentCount;
+    const inv = 1 - t;
+    const px = inv * inv * start.x + 2 * inv * t * ctrlX + t * t * end.x;
+    const py = inv * inv * start.y + 2 * inv * t * ctrlY + t * t * end.y;
+
+    pathPoints.push({
+      x: Math.max(0, Math.min(GAME_CONFIG.logicalWidth, px)),
+      y: Math.max(0, Math.min(GAME_CONFIG.logicalHeight, py))
+    });
+  }
+
+  thread.points = pathPoints;
+}
+
+/**
+ * Draws the smooth flexible cyan/teal thread connecting the spool exit point
+ * to the bobbin interaction point, along with subtle connection glow feedback.
+ */
+function drawThread(ctx) {
+  const thread = gameState.thread;
+  if (!thread.isVisible || thread.points.length < 2) {
+    return;
+  }
+
+  const pts = thread.points;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Build smooth path once per stroke pass via helper
+  const traceThreadCurve = () => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = (pts[i].x + pts[i + 1].x) * 0.5;
+      const midY = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+  };
+
+  // Outer ambient cyan glow
+  traceThreadCurve();
+  ctx.strokeStyle = "rgba(45, 179, 196, 0.28)";
+  ctx.lineWidth = thread.thickness + 5;
+  ctx.stroke();
+
+  // Main flexible industrial cyan thread body
+  traceThreadCurve();
+  ctx.strokeStyle = thread.color;
+  ctx.lineWidth = thread.thickness;
+  ctx.stroke();
+
+  // Thin crisp inner highlight filament
+  traceThreadCurve();
+  ctx.strokeStyle = "rgba(214, 254, 255, 0.65)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Subtle glowing feedback near the spool exit and bobbin connection point
+  if (thread.isConnected) {
+    const pulse = 0.7 + 0.3 * Math.sin(gameState.elapsedTime * 2.6);
+    drawPointGlow(
+      ctx,
+      thread.startX,
+      thread.startY,
+      14,
+      `rgba(108, 229, 240, ${0.32 * pulse})`
+    );
+    drawPointGlow(
+      ctx,
+      thread.endX,
+      thread.endY,
+      18,
+      `rgba(143, 247, 255, ${0.42 * pulse})`
+    );
+
+    ctx.beginPath();
+    ctx.arc(thread.endX, thread.endY, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#e8feff";
+    ctx.fill();
+  }
 
   ctx.restore();
 }
