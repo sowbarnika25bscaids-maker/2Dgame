@@ -486,7 +486,7 @@ function validateCampaignConfiguration(config = GAME_CONFIG) {
   }
 
   if (
-    config.objectives.initialObjectiveId &&
+    typeof config.objectives.initialObjectiveId !== "string" ||
     !patternsById.has(config.objectives.initialObjectiveId)
   ) {
     invalid("the initial objective reference does not exist.");
