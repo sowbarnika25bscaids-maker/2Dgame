@@ -413,15 +413,50 @@ body {
 /* Compact adjustments for narrower viewports while keeping single-screen fit */
 @media (max-width: 920px) {
   .hud-top {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .hud-mission,
+  .hud-telemetry {
+    min-width: 0;
   }
 
   .hud-telemetry {
     grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
   .hud-spool,
   .hud-status {
     width: clamp(190px, 44vw, 280px);
+  }
+}
+
+@media (max-width: 600px) {
+  .hud-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hud-timer {
+    min-width: 0;
+  }
+
+  .hud-telemetry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hud-pattern-sequence {
+    white-space: normal;
+  }
+
+  .hud-bottom-panels {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hud-spool,
+  .hud-status {
+    width: 100%;
+    min-width: 0;
   }
 }
