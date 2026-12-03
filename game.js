@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 & Phase 2
+   Hydro Turbine Thread-Winding — Phase 1, Phase 2 & Phase 3
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -7,11 +7,12 @@
      2. Viewport, Game State & HUD References
      3. Initialization & Event Listeners
      4. Canvas Resize & Logical Coordinate System
-     5. Main Game Loop & Delta Time
-     6. Update Logic
-     7. Render Pipeline & Environment Drawing
-     8. HUD Display Synchronization (Phase 2)
-     9. Bootstrapping
+     5. Player Interaction & Mouse Tracking (Phase 3)
+     6. Main Game Loop & Delta Time
+     7. Update Logic
+     8. Render Pipeline, Environment & Cursor Drawing
+     9. HUD Display Synchronization
+    10. Bootstrapping
    ========================================================================== */
 
 "use strict";
@@ -30,7 +31,10 @@ const GAME_CONFIG = {
   turbineCenterY: 318,
   turbineIdleSpeed: 0.28, // Gentle ambient rotation (radians/sec)
   moteCount: 34,
-  bubbleCount: 18
+  bubbleCount: 18,
+  clickPulseDuration: 0.45, // Short-lived click pulse duration (seconds)
+  clickPulseMaxRadius: 34,
+  statusHoldDuration: 1.25 // Hold "CLICK REGISTERED" briefly before returning
 };
 
 const PALETTE = {
@@ -89,7 +93,22 @@ const gameState = {
     tensionLabel: "NOMINAL",
     fogVisibilityPercent: 92,
     fogLabel: "CLEAR",
-    statusText: "PIT STANDBY · AWAITING INTERACTION"
+    statusText: "READY",
+    statusLed: "teal"
+  },
+  // Phase 3 mouse and interaction state
+  interaction: {
+    mouseX: 0,
+    mouseY: 0,
+    isInside: false,
+    isMouseDown: false,
+    state: "READY",
+    lastClickX: null,
+    lastClickY: null,
+    lastClickTime: null,
+    clickCount: 0,
+    clickPulses: [],
+    statusHoldTimer: 0
   }
 };
 
@@ -104,7 +123,8 @@ const hudElements = {
   fogFill: null,
   spoolValue: null,
   spoolFill: null,
-  statusText: null
+  statusText: null,
+  statusLed: null
 };
 
 /* ==========================================================================
@@ -132,6 +152,7 @@ function initGame() {
   initAmbientParticles();
   initHud();
   resizeCanvas();
+  initInteraction();
 
   window.addEventListener("resize", resizeCanvas);
 
@@ -187,8 +208,9 @@ function resizeCanvas() {
     return;
   }
 
-  const cssWidth = window.innerWidth;
-  const cssHeight = window.innerHeight;
+  const rect = canvas.getBoundingClientRect();
+  const cssWidth = rect.width || window.innerWidth;
+  const cssHeight = rect.height || window.innerHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, GAME_CONFIG.maxDevicePixelRatio);
 
   canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
@@ -243,7 +265,185 @@ function endLogicalFrame(ctx) {
 }
 
 /* ==========================================================================
-   5. Main Game Loop & Delta Time
+   5. Player Interaction & Mouse Tracking (Phase 3)
+   ========================================================================== */
+
+/**
+ * Registers mouse listeners on the game canvas for logical coordinate
+ * tracking, click pulse feedback, and non-intrusive HUD updates.
+ */
+function initInteraction() {
+  const canvas = viewport.canvas;
+  if (!canvas) {
+    return;
+  }
+
+  canvas.addEventListener("mousemove", handleCanvasMouseMove);
+  canvas.addEventListener("mousedown", handleCanvasMouseDown);
+  canvas.addEventListener("mouseup", handleCanvasMouseUp);
+  canvas.addEventListener("mouseleave", handleCanvasMouseLeave);
+
+  // Clear pressed state safely if the button is released outside the canvas
+  window.addEventListener("mouseup", handleWindowMouseUp);
+  window.addEventListener("blur", handleCanvasMouseLeave);
+}
+
+/**
+ * Converts browser client coordinates into logical game coordinates (0..1280, 0..720),
+ * accounting for responsive canvas scaling and letterbox/pillarbox offsets.
+ */
+function screenToLogical(clientX, clientY) {
+  const canvas = viewport.canvas;
+  if (!canvas || viewport.scale <= 0) {
+    return { x: -1, y: -1 };
+  }
+
+  const rect = canvas.getBoundingClientRect();
+  const cssX = clientX - rect.left;
+  const cssY = clientY - rect.top;
+
+  return {
+    x: (cssX - viewport.offsetX) / viewport.scale,
+    y: (cssY - viewport.offsetY) / viewport.scale
+  };
+}
+
+/**
+ * Checks whether a logical coordinate falls inside the active 16:9 gameplay area.
+ */
+function isInsideGameplayArea(x, y) {
+  return (
+    x >= 0 &&
+    x <= GAME_CONFIG.logicalWidth &&
+    y >= 0 &&
+    y <= GAME_CONFIG.logicalHeight
+  );
+}
+
+function handleCanvasMouseMove(event) {
+  const pos = screenToLogical(event.clientX, event.clientY);
+  const inside = isInsideGameplayArea(pos.x, pos.y);
+  const interaction = gameState.interaction;
+
+  interaction.isInside = inside;
+  updateCanvasCursorVisibility(inside);
+
+  if (!inside) {
+    if (!interaction.isMouseDown && interaction.statusHoldTimer <= 0) {
+      interaction.state = "READY";
+      setInteractionStatus("READY", "teal");
+    }
+    return;
+  }
+
+  interaction.mouseX = pos.x;
+  interaction.mouseY = pos.y;
+
+  // Update status gently when entering or when idle (without spamming every move)
+  if (interaction.statusHoldTimer <= 0 && !interaction.isMouseDown) {
+    interaction.state = "MOUSE_DETECTED";
+    setInteractionStatus("MOUSE DETECTED", "teal");
+  }
+}
+
+function handleCanvasMouseDown(event) {
+  // Ignore non-primary mouse buttons or events originating outside the canvas
+  if (event.button !== 0 || event.target !== viewport.canvas) {
+    return;
+  }
+
+  const pos = screenToLogical(event.clientX, event.clientY);
+  if (!isInsideGameplayArea(pos.x, pos.y)) {
+    return;
+  }
+
+  const interaction = gameState.interaction;
+  interaction.mouseX = pos.x;
+  interaction.mouseY = pos.y;
+  interaction.isInside = true;
+  interaction.isMouseDown = true;
+  interaction.state = "PRESSED";
+  interaction.lastClickX = pos.x;
+  interaction.lastClickY = pos.y;
+  interaction.lastClickTime = gameState.elapsedTime;
+  interaction.clickCount += 1;
+  interaction.statusHoldTimer = GAME_CONFIG.statusHoldDuration;
+
+  updateCanvasCursorVisibility(true);
+  spawnClickPulse(pos.x, pos.y);
+  setInteractionStatus("CLICK REGISTERED", "amber");
+}
+
+function handleCanvasMouseUp(event) {
+  if (event.button !== 0) {
+    return;
+  }
+
+  const interaction = gameState.interaction;
+  if (!interaction.isMouseDown) {
+    return;
+  }
+
+  interaction.isMouseDown = false;
+  if (interaction.statusHoldTimer <= 0) {
+    interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
+    setInteractionStatus(
+      interaction.isInside ? "MOUSE DETECTED" : "READY",
+      "teal"
+    );
+  }
+}
+
+function handleWindowMouseUp() {
+  const interaction = gameState.interaction;
+  if (!interaction.isMouseDown) {
+    return;
+  }
+
+  interaction.isMouseDown = false;
+  if (interaction.statusHoldTimer <= 0) {
+    interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
+    setInteractionStatus(
+      interaction.isInside ? "MOUSE DETECTED" : "READY",
+      "teal"
+    );
+  }
+}
+
+function handleCanvasMouseLeave() {
+  const interaction = gameState.interaction;
+  interaction.isInside = false;
+  interaction.isMouseDown = false;
+  updateCanvasCursorVisibility(false);
+
+  if (interaction.statusHoldTimer <= 0) {
+    interaction.state = "READY";
+    setInteractionStatus("READY", "teal");
+  }
+}
+
+function updateCanvasCursorVisibility(isCustomCursorVisible) {
+  if (viewport.canvas) {
+    viewport.canvas.classList.toggle("cursor-hidden", isCustomCursorVisible);
+  }
+}
+
+/**
+ * Reusable click feedback helper that spawns a short-lived expanding
+ * cyan pulse ring at the specified logical coordinates.
+ */
+function spawnClickPulse(x, y) {
+  gameState.interaction.clickPulses.push({
+    x: x,
+    y: y,
+    age: 0,
+    duration: GAME_CONFIG.clickPulseDuration,
+    maxRadius: GAME_CONFIG.clickPulseMaxRadius
+  });
+}
+
+/* ==========================================================================
+   6. Main Game Loop & Delta Time
    ========================================================================== */
 
 /**
@@ -271,11 +471,11 @@ function gameLoop(timestamp) {
 }
 
 /* ==========================================================================
-   6. Update Logic
+   7. Update Logic
    ========================================================================== */
 
 /**
- * Updates ambient environmental motion for Phase 1.
+ * Updates ambient environmental motion and Phase 3 interaction feedback.
  * @param {number} dt - Elapsed time since last frame in seconds.
  */
 function update(dt) {
@@ -304,14 +504,45 @@ function update(dt) {
       bubble.x = 160 + Math.random() * (GAME_CONFIG.logicalWidth - 320);
     }
   }
+
+  updateInteraction(dt);
+}
+
+/**
+ * Updates click feedback pulses and non-intrusive HUD status cooldown.
+ */
+function updateInteraction(dt) {
+  const interaction = gameState.interaction;
+
+  // Advance and prune expired click pulses
+  for (let i = interaction.clickPulses.length - 1; i >= 0; i--) {
+    const pulse = interaction.clickPulses[i];
+    pulse.age += dt;
+    if (pulse.age >= pulse.duration) {
+      interaction.clickPulses.splice(i, 1);
+    }
+  }
+
+  // Calmly return status message after click confirmation finishes
+  if (interaction.statusHoldTimer > 0) {
+    interaction.statusHoldTimer = Math.max(0, interaction.statusHoldTimer - dt);
+    if (interaction.statusHoldTimer === 0 && !interaction.isMouseDown) {
+      interaction.state = interaction.isInside ? "MOUSE_DETECTED" : "READY";
+      setInteractionStatus(
+        interaction.isInside ? "MOUSE DETECTED" : "READY",
+        "teal"
+      );
+    }
+  }
 }
 
 /* ==========================================================================
-   7. Render Pipeline & Environment Drawing
+   8. Render Pipeline, Environment & Cursor Drawing
    ========================================================================== */
 
 /**
- * Renders one complete frame of the hydroelectric turbine pit environment.
+ * Renders one complete frame of the hydroelectric turbine pit environment
+ * and Phase 3 cursor/click feedback.
  */
 function render() {
   const ctx = viewport.ctx;
@@ -329,6 +560,8 @@ function render() {
   drawWaterArea(ctx);
   drawSubtleLighting(ctx);
   drawAtmosphere(ctx);
+  drawClickPulses(ctx);
+  drawCustomCursor(ctx);
 
   endLogicalFrame(ctx);
 }
@@ -1048,8 +1281,98 @@ function drawAtmosphere(ctx) {
   ctx.fillRect(0, 0, w, h);
 }
 
+/* --- 8.8 Phase 3 Click Pulse & Custom Cursor ---------------------------- */
+
+function drawClickPulses(ctx) {
+  const pulses = gameState.interaction.clickPulses;
+  if (pulses.length === 0) {
+    return;
+  }
+
+  ctx.save();
+
+  for (let i = 0; i < pulses.length; i++) {
+    const pulse = pulses[i];
+    const progress = Math.min(1, pulse.age / pulse.duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const alpha = 1 - progress;
+    const radius = 6 + eased * pulse.maxRadius;
+
+    // Expanding outer cyan shock ring
+    ctx.beginPath();
+    ctx.arc(pulse.x, pulse.y, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(108, 229, 240, ${alpha * 0.85})`;
+    ctx.lineWidth = 2.2 * (1 - progress * 0.5);
+    ctx.stroke();
+
+    // Subtle secondary inner pulse
+    ctx.beginPath();
+    ctx.arc(pulse.x, pulse.y, radius * 0.45, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(45, 179, 196, ${alpha * 0.25})`;
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawCustomCursor(ctx) {
+  const interaction = gameState.interaction;
+  if (!interaction.isInside) {
+    return;
+  }
+
+  const x = interaction.mouseX;
+  const y = interaction.mouseY;
+  const pressed = interaction.isMouseDown;
+  const outerRadius = pressed ? 13 : 16;
+  const innerRadius = pressed ? 4.5 : 3.5;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Subtle radial cyan glow behind the cursor
+  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+  glow.addColorStop(0, pressed ? "rgba(108, 229, 240, 0.36)" : "rgba(45, 179, 196, 0.24)");
+  glow.addColorStop(1, "rgba(45, 179, 196, 0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, 24, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Thin outer ring
+  ctx.beginPath();
+  ctx.arc(0, 0, outerRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = pressed ? "rgba(159, 243, 250, 0.92)" : "rgba(108, 229, 240, 0.72)";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Crosshair-like tick lines
+  const tickInner = innerRadius + 3;
+  const tickOuter = outerRadius + 4;
+  ctx.strokeStyle = "rgba(108, 229, 240, 0.85)";
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-tickOuter, 0);
+  ctx.lineTo(-tickInner, 0);
+  ctx.moveTo(tickInner, 0);
+  ctx.lineTo(tickOuter, 0);
+  ctx.moveTo(0, -tickOuter);
+  ctx.lineTo(0, -tickInner);
+  ctx.moveTo(0, tickInner);
+  ctx.lineTo(0, tickOuter);
+  ctx.stroke();
+
+  // Small cyan center circle
+  ctx.beginPath();
+  ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
+  ctx.fillStyle = pressed ? "#b4f8ff" : PALETTE.tealBright;
+  ctx.fill();
+
+  ctx.restore();
+}
+
 /* ==========================================================================
-   8. HUD Display Synchronization (Phase 2)
+   9. HUD Display Synchronization
    ========================================================================== */
 
 /**
@@ -1067,8 +1390,33 @@ function initHud() {
   hudElements.spoolValue = document.getElementById("hudSpoolValue");
   hudElements.spoolFill = document.getElementById("hudSpoolFill");
   hudElements.statusText = document.getElementById("hudStatusText");
+  hudElements.statusLed = document.getElementById("hudStatusLed");
 
   syncHudDisplay();
+}
+
+/**
+ * Updates the HUD interaction status text and LED only when changed,
+ * avoiding distracting DOM updates on every mousemove frame.
+ */
+function setInteractionStatus(message, ledTone) {
+  const hud = gameState.hud;
+  const nextLed = ledTone || "teal";
+
+  if (hud.statusText === message && hud.statusLed === nextLed) {
+    return;
+  }
+
+  hud.statusText = message;
+  hud.statusLed = nextLed;
+
+  if (hudElements.statusText) {
+    hudElements.statusText.textContent = message;
+  }
+
+  if (hudElements.statusLed) {
+    hudElements.statusLed.className = `status-led status-led--${nextLed}`;
+  }
 }
 
 /**
@@ -1123,6 +1471,10 @@ function syncHudDisplay() {
   if (hudElements.statusText) {
     hudElements.statusText.textContent = hud.statusText;
   }
+
+  if (hudElements.statusLed) {
+    hudElements.statusLed.className = `status-led status-led--${hud.statusLed}`;
+  }
 }
 
 /**
@@ -1138,7 +1490,7 @@ function formatTimer(totalSeconds) {
 }
 
 /* ==========================================================================
-   9. Bootstrapping
+   10. Bootstrapping
    ========================================================================== */
 
 window.addEventListener("DOMContentLoaded", initGame);

@@ -52,6 +52,10 @@ body {
   image-rendering: auto;
 }
 
+#gameCanvas.cursor-hidden {
+  cursor: none;
+}
+
 /* ==========================================================================
    Phase 2 — Single-Screen Industrial HUD Overlay
    ========================================================================== */
@@ -69,6 +73,7 @@ body {
 /* Base dark metallic panel with subtle inner highlight and corner accents */
 .hud-panel {
   position: relative;
+  pointer-events: auto;
   background: linear-gradient(180deg, var(--hud-bg-top) 0%, var(--hud-bg-bottom) 100%);
   border: 1px solid var(--hud-border);
   border-radius: 6px;
