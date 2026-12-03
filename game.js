@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 12
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 13
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -10,7 +10,7 @@
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
      7. Update Logic, Turbine Torque/Rotation & Thread Tension (Phases 9, 11, 12)
-     8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
+     8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing (Phase 13)
      9. HUD Display Synchronization
     10. Bootstrapping
    ========================================================================== */
@@ -71,6 +71,17 @@ const GAME_CONFIG = {
   // Phase 10 spool thread consumption settings
   spool: {
     pixelsPerMeter: 6 // 1 spool meter per 6 logical pixels of wound arc
+  },
+  // Phase 13 dynamic thread visual behaviour settings
+  threadDynamics: {
+    lowTensionSag: 28,
+    normalTensionSag: 15,
+    highTensionSag: 2,
+    sagSmoothingRate: 6.5,
+    ambientSwayAmp: 1.1,
+    backspinVibAmp: 2.8,
+    backspinVibFreq: 28,
+    vibSmoothingRate: 8.0
   }
 };
 
@@ -198,7 +209,7 @@ const gameState = {
       y: 432
     }
   },
-  // Phase 7 thread system connecting spool exit point to a valid bobbin point
+  // Phase 7 & Phase 13 thread system connecting spool exit point to bobbin
   thread: {
     startX: 0,
     startY: 0,
@@ -209,7 +220,15 @@ const gameState = {
     thickness: 2.6,
     isConnected: false,
     isVisible: true,
-    targetPointId: "bobbin-pt-8"
+    targetPointId: "bobbin-pt-8",
+    visual: {
+      currentSag: 15,
+      targetSag: 15,
+      vibrationOffset: 0,
+      vibrationPhase: 0,
+      vibrationAmplitude: 0,
+      tensionTone: "NORMAL"
+    }
   },
   // Phase 8 player thread-winding state
   winding: {
@@ -1189,8 +1208,9 @@ function update(dt) {
 
   updateInteraction(dt);
   updateBobbinInteraction();
-  updateThreadPath();
   updateTension(dt);
+  updateThreadDynamicVisuals(dt);
+  updateThreadPath();
 }
 
 /* --- 7.0 Phase 11 & Phase 12: Turbine Torque & Rotation ----------------- */
@@ -2987,6 +3007,12 @@ function initializeThread() {
   thread.thickness = 2.6;
   thread.isVisible = true;
   thread.targetPointId = thread.targetPointId || "bobbin-pt-8";
+  thread.visual.currentSag = GAME_CONFIG.threadDynamics.normalTensionSag;
+  thread.visual.targetSag = GAME_CONFIG.threadDynamics.normalTensionSag;
+  thread.visual.vibrationAmplitude = 0;
+  thread.visual.vibrationOffset = 0;
+  thread.visual.vibrationPhase = 0;
+  thread.visual.tensionTone = gameState.tension.state;
   updateThreadPath();
 }
 
@@ -3021,8 +3047,54 @@ function getThreadEndPoint() {
 }
 
 /**
+ * Updates smooth visual thread sag and subtle backspin vibration using dt,
+ * without altering winding validation, path endpoints, or spool consumption.
+ * @param {number} dt
+ */
+function updateThreadDynamicVisuals(dt) {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const dyn = GAME_CONFIG.threadDynamics;
+  const tensionCfg = GAME_CONFIG.tension;
+  const visual = gameState.thread.visual;
+  const tensionVal = Number.isFinite(gameState.tension.current)
+    ? gameState.tension.current
+    : tensionCfg.baseline;
+
+  // Map tension (0..100) smoothly to sag: loose at LOW, stable at NORMAL, tight at HIGH
+  if (tensionVal <= tensionCfg.baseline) {
+    const ratio = tensionCfg.baseline > 0 ? Math.max(0, tensionVal / tensionCfg.baseline) : 1;
+    visual.targetSag = dyn.lowTensionSag + (dyn.normalTensionSag - dyn.lowTensionSag) * ratio;
+  } else {
+    const span = Math.max(1, tensionCfg.max - tensionCfg.baseline);
+    const ratio = Math.min(1, (tensionVal - tensionCfg.baseline) / span);
+    visual.targetSag = dyn.normalTensionSag + (dyn.highTensionSag - dyn.normalTensionSag) * ratio;
+  }
+
+  const sagBlend = 1 - Math.exp(-dyn.sagSmoothingRate * dt);
+  visual.currentSag += (visual.targetSag - visual.currentSag) * sagBlend;
+  visual.tensionTone = gameState.tension.state;
+
+  // Subtle bounded vibration during turbine backspin
+  const turbine = gameState.turbine;
+  const backspinRatio = turbine.isBackspinning
+    ? Math.min(1, Math.abs(turbine.angularVelocity) / GAME_CONFIG.turbine.maxBackspinSpeed)
+    : 0;
+  const targetVibAmp = backspinRatio * dyn.backspinVibAmp;
+  const vibBlend = 1 - Math.exp(-dyn.vibSmoothingRate * dt);
+
+  visual.vibrationAmplitude += (targetVibAmp - visual.vibrationAmplitude) * vibBlend;
+  visual.vibrationPhase =
+    (visual.vibrationPhase + dyn.backspinVibFreq * dt) % (Math.PI * 2);
+  visual.vibrationOffset = Math.sin(visual.vibrationPhase) * visual.vibrationAmplitude;
+}
+
+/**
  * Rebuilds the ordered thread path array from the spool exit point
- * to the connected bobbin interaction point with a natural gentle sag.
+ * to the connected bobbin interaction point with tension-based sag
+ * and subtle backspin vibration while keeping endpoints locked.
  */
 function updateThreadPath() {
   const thread = gameState.thread;
@@ -3047,11 +3119,21 @@ function updateThreadPath() {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const span = Math.sqrt(dx ** 2 + dy ** 2);
+  const dyn = GAME_CONFIG.threadDynamics;
+  const visual = thread.visual;
 
-  // Subtle industrial catenary slack + gentle ambient shimmer
-  const sag = Math.min(20, span * 0.085) + Math.sin(gameState.elapsedTime * 1.5) * 1.2;
+  // Scale sag gently by span while reflecting LOW / NORMAL / HIGH tension
+  const baseSag = Math.min(visual.currentSag, span * 0.16);
+  const swayScale = visual.tensionTone === "HIGH" ? 0.35 : visual.tensionTone === "LOW" ? 1.35 : 1.0;
+  const sag = baseSag + Math.sin(gameState.elapsedTime * 1.5) * dyn.ambientSwayAmp * swayScale;
+
   const ctrlX = (start.x + end.x) * 0.5;
   const ctrlY = (start.y + end.y) * 0.5 + sag;
+
+  // Unit perpendicular vector for bounded transverse vibration
+  const safeSpan = span > 0.001 ? span : 1;
+  const perpX = -dy / safeSpan;
+  const perpY = dx / safeSpan;
 
   const segmentCount = 14;
   const pathPoints = [];
@@ -3059,8 +3141,17 @@ function updateThreadPath() {
   for (let i = 0; i <= segmentCount; i++) {
     const t = i / segmentCount;
     const inv = 1 - t;
-    const px = inv * inv * start.x + 2 * inv * t * ctrlX + t * t * end.x;
-    const py = inv * inv * start.y + 2 * inv * t * ctrlY + t * t * end.y;
+    let px = inv * inv * start.x + 2 * inv * t * ctrlX + t * t * end.x;
+    let py = inv * inv * start.y + 2 * inv * t * ctrlY + t * t * end.y;
+
+    // Keep endpoints (i=0, i=segmentCount) strictly locked to start and end
+    if (i > 0 && i < segmentCount && visual.vibrationAmplitude > 0.01) {
+      const envelope = Math.sin(t * Math.PI);
+      const wave = Math.sin(t * Math.PI * 2 + visual.vibrationPhase);
+      const offset = envelope * wave * visual.vibrationAmplitude;
+      px += perpX * offset;
+      py += perpY * offset;
+    }
 
     pathPoints.push({
       x: Math.max(0, Math.min(GAME_CONFIG.logicalWidth, px)),
@@ -3091,13 +3182,13 @@ function updateThreadPath() {
  * Shared helper to stroke a smooth cyan/teal thread curve with ambient glow
  * and bright inner filament highlight.
  */
-function strokeCyanThreadPath(ctx, traceCurveFn, thickness, color) {
+function strokeCyanThreadPath(ctx, traceCurveFn, thickness, color, glowAlpha = 0.28) {
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
   traceCurveFn();
-  ctx.strokeStyle = "rgba(45, 179, 196, 0.28)";
+  ctx.strokeStyle = `rgba(45, 179, 196, ${glowAlpha})`;
   ctx.lineWidth = thickness + 5;
   ctx.stroke();
 
@@ -3116,7 +3207,7 @@ function strokeCyanThreadPath(ctx, traceCurveFn, thickness, color) {
 
 /**
  * Draws the smooth flexible cyan/teal thread connecting the spool exit point
- * to the bobbin interaction point, along with subtle connection glow feedback.
+ * to the bobbin interaction point, visually reflecting tension & backspin.
  */
 function drawThread(ctx) {
   const thread = gameState.thread;
@@ -3126,6 +3217,16 @@ function drawThread(ctx) {
   }
 
   const pts = thread.points;
+  const tone = thread.visual.tensionTone;
+  const visualColor =
+    tone === "HIGH" ? "#9ff9ff" : tone === "LOW" ? "#45c4d4" : thread.color;
+  const visualThickness =
+    tone === "HIGH"
+      ? Math.max(2.0, thread.thickness - 0.3)
+      : tone === "LOW"
+        ? thread.thickness + 0.25
+        : thread.thickness;
+  const glowAlpha = tone === "HIGH" ? 0.42 : tone === "LOW" ? 0.2 : 0.28;
 
   strokeCyanThreadPath(
     ctx,
@@ -3140,8 +3241,9 @@ function drawThread(ctx) {
       const last = pts[feederLen - 1];
       ctx.lineTo(last.x, last.y);
     },
-    thread.thickness,
-    thread.color
+    visualThickness,
+    visualColor,
+    glowAlpha
   );
 
   // Subtle glowing feedback near the spool exit and bobbin connection point
@@ -3234,20 +3336,28 @@ function drawWoundThread(ctx) {
   if (winding.isWinding && winding.previewPoint && wound.length > 0) {
     const tip = wound[wound.length - 1];
     const preview = winding.previewPoint;
+    const tone = thread.visual.tensionTone;
+    const midX = (tip.x + preview.x) * 0.5;
+    const midY = (tip.y + preview.y) * 0.5;
+    const dragSag = tone === "LOW" ? 9 : tone === "NORMAL" ? 2.5 : 0;
+    const vibOffset = thread.visual.vibrationOffset;
+
+    const traceDragLine = () => {
+      ctx.beginPath();
+      ctx.moveTo(tip.x, tip.y);
+      ctx.quadraticCurveTo(midX, midY + dragSag + vibOffset, preview.x, preview.y);
+    };
 
     ctx.save();
     ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(tip.x, tip.y);
-    ctx.lineTo(preview.x, preview.y);
-    ctx.strokeStyle = "rgba(108, 229, 240, 0.45)";
+    traceDragLine();
+    ctx.strokeStyle =
+      tone === "HIGH" ? "rgba(159, 249, 255, 0.58)" : "rgba(108, 229, 240, 0.45)";
     ctx.lineWidth = thread.thickness + 2;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(tip.x, tip.y);
-    ctx.lineTo(preview.x, preview.y);
-    ctx.strokeStyle = "#b4fbff";
+    traceDragLine();
+    ctx.strokeStyle = tone === "HIGH" ? "#e8feff" : "#b4fbff";
     ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.restore();
