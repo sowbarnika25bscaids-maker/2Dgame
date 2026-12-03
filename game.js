@@ -61,6 +61,10 @@ const GAME_CONFIG = {
     completionParticleLifetime: 0.82
   },
   statusHoldDuration: 1.25, // Hold transient status messages briefly before returning
+  audio: {
+    masterVolume: 0.22,
+    invalidMovementCooldownMs: 180
+  },
   bobbinPointCount: 8,
   bobbinPointOrbitRadius: 46,
   bobbinPointHitRadius: 12,
@@ -219,6 +223,36 @@ const GAME_CONFIG = {
   }
 };
 
+const AUDIO_EFFECTS = {
+  windingStart: [
+    { frequency: 880, endFrequency: 560, duration: 0.05, waveform: "square", volume: 0.2 }
+  ],
+  acceptedPoint: [
+    { frequency: 1320, endFrequency: 990, duration: 0.075, waveform: "triangle", volume: 0.2 }
+  ],
+  invalidMovement: [
+    { frequency: 150, endFrequency: 82, duration: 0.14, waveform: "sine", volume: 0.28 }
+  ],
+  torqueSurge: [
+    { frequency: 104, endFrequency: 56, duration: 0.24, waveform: "sawtooth", volume: 0.22 }
+  ],
+  objectiveCompletion: [
+    { frequency: 660, endFrequency: 784, duration: 0.16, waveform: "triangle", volume: 0.22 },
+    { frequency: 880, endFrequency: 1175, duration: 0.22, waveform: "triangle", volume: 0.18, delay: 0.09 }
+  ],
+  failure: [
+    { frequency: 190, endFrequency: 72, duration: 0.28, waveform: "sawtooth", volume: 0.24 }
+  ],
+  levelTransition: [
+    { frequency: 520, endFrequency: 760, duration: 0.14, waveform: "triangle", volume: 0.2 }
+  ],
+  victory: [
+    { frequency: 523, endFrequency: 659, duration: 0.18, waveform: "triangle", volume: 0.2 },
+    { frequency: 659, endFrequency: 784, duration: 0.2, waveform: "triangle", volume: 0.2, delay: 0.12 },
+    { frequency: 784, endFrequency: 1047, duration: 0.28, waveform: "triangle", volume: 0.2, delay: 0.24 }
+  ]
+};
+
 const PALETTE = {
   letterboxBg: "#04090f",
   wallTop: "#06101a",
@@ -269,6 +303,14 @@ const gameState = {
   isRunning: false,
   lastTimestamp: 0,
   elapsedTime: 0,
+  audio: {
+    isMuted: true,
+    isEnabling: false,
+    context: null,
+    masterGain: null,
+    lastInvalidSoundAt: -Infinity,
+    emittedEventKeys: new Set()
+  },
   // Phase 11 & Phase 12 turbine rotation and torque state
   turbine: {
     x: 640,
@@ -516,6 +558,7 @@ function initGame() {
   initHud();
   resizeCanvas();
   initInteraction();
+  initAudioControl();
 
   window.addEventListener("resize", resizeCanvas);
 
@@ -524,6 +567,180 @@ function initGame() {
   gameState.isRunning = true;
   gameState.lastTimestamp = 0;
   requestAnimationFrame(gameLoop);
+}
+
+function getAudioContextConstructor() {
+  return window.AudioContext || window.webkitAudioContext || null;
+}
+
+function initAudioControl() {
+  const toggle = document.getElementById("audioToggle");
+  if (!toggle) {
+    throw new Error("The audio toggle control is missing.");
+  }
+
+  toggle.addEventListener("click", toggleAudio);
+  updateAudioControl();
+}
+
+function updateAudioControl() {
+  const toggle = document.getElementById("audioToggle");
+  if (!toggle) {
+    throw new Error("The audio toggle control is missing.");
+  }
+
+  const audio = gameState.audio;
+  const supported = Boolean(getAudioContextConstructor());
+  toggle.disabled = audio.isEnabling || !supported;
+  toggle.textContent = supported
+    ? audio.isEnabling
+      ? "ENABLING SOUND"
+      : audio.isMuted
+        ? "SOUND OFF"
+        : "SOUND ON"
+    : "AUDIO UNAVAILABLE";
+  toggle.setAttribute(
+    "aria-label",
+    supported
+      ? audio.isEnabling
+        ? "Enabling sound"
+        : audio.isMuted
+          ? "Enable sound"
+          : "Mute sound"
+      : "Audio unavailable"
+  );
+  toggle.setAttribute("aria-pressed", String(!audio.isMuted));
+}
+
+function toggleAudio() {
+  const audio = gameState.audio;
+  if (audio.isEnabling) {
+    return;
+  }
+
+  if (!audio.isMuted) {
+    audio.isMuted = true;
+    audio.masterGain.gain.setTargetAtTime(
+      0,
+      audio.context.currentTime,
+      0.015
+    );
+    updateAudioControl();
+    return;
+  }
+
+  const AudioContextConstructor = getAudioContextConstructor();
+  if (!AudioContextConstructor) {
+    updateAudioControl();
+    return;
+  }
+
+  if (!audio.context) {
+    try {
+      audio.context = new AudioContextConstructor();
+      audio.masterGain = audio.context.createGain();
+      audio.masterGain.gain.setValueAtTime(0, audio.context.currentTime);
+      audio.masterGain.connect(audio.context.destination);
+    } catch (error) {
+      audio.context = null;
+      audio.masterGain = null;
+      console.error("Web Audio initialization failed.", error);
+      updateAudioControl();
+      return;
+    }
+  }
+
+  audio.isEnabling = true;
+  updateAudioControl();
+  audio.context.resume().then(() => {
+    audio.isEnabling = false;
+    audio.isMuted = false;
+    audio.masterGain.gain.setTargetAtTime(
+      GAME_CONFIG.audio.masterVolume,
+      audio.context.currentTime,
+      0.02
+    );
+    updateAudioControl();
+  }).catch((error) => {
+    audio.isEnabling = false;
+    audio.isMuted = true;
+    console.error("Web Audio could not be resumed.", error);
+    updateAudioControl();
+  });
+}
+
+function queueAudioEffect(effectName, eventKey = null) {
+  const audio = gameState.audio;
+
+  if (eventKey) {
+    if (audio.emittedEventKeys.has(eventKey)) {
+      return false;
+    }
+    audio.emittedEventKeys.add(eventKey);
+  }
+
+  if (
+    audio.isMuted ||
+    !audio.context ||
+    !audio.masterGain ||
+    audio.context.state !== "running"
+  ) {
+    return false;
+  }
+
+  // Defer synthesis so frame-update events never create audio inside the RAF callback.
+  window.setTimeout(() => {
+    if (!audio.isMuted && audio.context && audio.context.state === "running") {
+      playAudioEffect(effectName);
+    }
+  }, 0);
+  return true;
+}
+
+function playAudioEffect(effectName) {
+  const audio = gameState.audio;
+  const context = audio.context;
+  const notes = AUDIO_EFFECTS[effectName];
+  if (!context || !audio.masterGain || context.state !== "running" || !notes) {
+    return;
+  }
+
+  for (const note of notes) {
+    const oscillator = context.createOscillator();
+    const envelope = context.createGain();
+    const startTime = context.currentTime + (note.delay || 0);
+    const endTime = startTime + note.duration;
+    const attackTime = Math.min(0.012, note.duration * 0.25);
+
+    oscillator.type = note.waveform;
+    oscillator.frequency.setValueAtTime(note.frequency, startTime);
+    oscillator.frequency.exponentialRampToValueAtTime(
+      Math.max(20, note.endFrequency),
+      endTime
+    );
+    envelope.gain.setValueAtTime(0.0001, startTime);
+    envelope.gain.exponentialRampToValueAtTime(note.volume, startTime + attackTime);
+    envelope.gain.exponentialRampToValueAtTime(0.0001, endTime);
+    oscillator.connect(envelope);
+    envelope.connect(audio.masterGain);
+    oscillator.addEventListener("ended", () => {
+      oscillator.disconnect();
+      envelope.disconnect();
+    }, { once: true });
+    oscillator.start(startTime);
+    oscillator.stop(endTime + 0.015);
+  }
+}
+
+function queueInvalidMovementSound() {
+  const now = performance.now();
+  const cooldown = GAME_CONFIG.audio.invalidMovementCooldownMs;
+  if (now - gameState.audio.lastInvalidSoundAt < cooldown) {
+    return false;
+  }
+
+  gameState.audio.lastInvalidSoundAt = now;
+  return queueAudioEffect("invalidMovement");
 }
 
 /**
@@ -807,6 +1024,7 @@ function handleCanvasMouseDown(event) {
   if (!collision.hoveredPoint) {
     clearBobbinSelection();
   }
+  queueInvalidMovementSound();
   registerInvalidPullPenalty();
   setInteractionStatus("INVALID WINDING POSITION", "amber");
 }
@@ -1173,6 +1391,7 @@ function startWinding(startPoint) {
     });
     winding.currentPointIndex = startPoint.index;
     recordObjectivePoint(startPoint);
+    queueAudioEffect("acceptedPoint");
     if (gameState.levelProgression.transitionPending) {
       selectBobbinPoint(startPoint);
       updateThreadPath();
@@ -1220,6 +1439,7 @@ function startWinding(startPoint) {
   winding.previewPoint = { x: startPoint.x, y: startPoint.y };
   winding.visualPreviewPoint = { x: startPoint.x, y: startPoint.y };
 
+  queueAudioEffect("windingStart");
   selectBobbinPoint(startPoint);
   updateThreadPath();
   setInteractionStatus("WINDING IN PROGRESS", "teal");
@@ -1239,6 +1459,7 @@ function updateWinding(mouseX, mouseY) {
   if (!validation.valid) {
     winding.previewPoint = null;
     winding.visualPreviewPoint = null;
+    queueInvalidMovementSound();
     registerInvalidPullPenalty();
     setInteractionStatus("INVALID WINDING POSITION", "amber");
     return;
@@ -1467,6 +1688,7 @@ function addThreadPathPoint(point) {
     consumeSpoolThread(consumptionAmount);
   }
 
+  queueAudioEffect("acceptedPoint");
   return true;
 }
 
@@ -1512,6 +1734,7 @@ function rejectIncorrectObjectivePoint(point) {
   objective.lastAttempt = "incorrect";
   objective.lastAttemptPointId = point.id;
   objective.feedbackTimer = GAME_CONFIG.objectives.feedbackDuration;
+  queueInvalidMovementSound();
   updateObjectiveHud();
   setInteractionStatus(`INCORRECT POSITION · EXPECTED ${expectedLabel}`, "amber");
 }
@@ -1611,6 +1834,10 @@ function recordObjectivePoint(point, consumedThread = 0) {
   spawnWindingParticleBurst(point, `${effectEventPrefix}:point`, false);
 
   if (objective.isComplete) {
+    queueAudioEffect(
+      "objectiveCompletion",
+      `objective-complete:${gameState.levelProgression.currentLevelId}:${objective.currentObjectiveId}`
+    );
     awardObjectiveCompletion(objective);
     queueLevelTransition();
     spawnWindingParticleBurst(
@@ -2049,6 +2276,10 @@ function triggerFailure(reason) {
   failure.isFailed = true;
   failure.reason = reason;
   setGameLifecycleState(GAME_LIFECYCLE_STATES.FAILED);
+  queueAudioEffect(
+    "failure",
+    `failure:${gameState.levelProgression.currentLevelId}:${reason}`
+  );
 
   const winding = gameState.winding;
   winding.isWinding = false;
@@ -2090,6 +2321,7 @@ function processPendingLevelTransition() {
     progression.allLevelsCompleted = true;
     setGameLifecycleState(GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED);
     gameState.interaction.state = "ALL_LEVELS_COMPLETED";
+    queueAudioEffect("victory", `victory:${progression.currentLevelId}`);
     setInteractionStatus("ALL LEVELS COMPLETE", "teal");
     return true;
   }
@@ -2173,6 +2405,7 @@ function initializeNextLevel(levelIndex) {
   setInteractionStatus("READY TO WIND", "teal");
   syncHudDisplay();
   setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
+  queueAudioEffect("levelTransition", `level-start:${level.id}`);
   return true;
 }
 
@@ -2231,6 +2464,7 @@ function updateTorqueSurges(dt) {
     surge.activeStrength = Math.max(0, cfg.strength);
     surge.lastStrength = surge.activeStrength;
     surge.eventCount += 1;
+    queueAudioEffect("torqueSurge", `torque-surge:${surge.eventCount}`);
   }
 
   if (surge.phase === "active") {

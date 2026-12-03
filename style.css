@@ -398,6 +398,27 @@ body {
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
 }
 
+.audio-toggle {
+  border: 1px solid rgba(92, 224, 236, 0.42);
+  border-radius: 3px;
+  padding: 3px 8px;
+  background: rgba(14, 41, 56, 0.9);
+  color: var(--hud-cyan);
+  font: 700 clamp(9px, 0.72vw, 11px) Consolas, "Cascadia Mono", monospace;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.audio-toggle:focus-visible {
+  outline: 2px solid #e8feff;
+  outline-offset: 2px;
+}
+
+.audio-toggle:disabled {
+  color: var(--hud-text-muted);
+  cursor: not-allowed;
+}
+
 .control-desc {
   font-size: clamp(10px, 0.78vw, 12px);
   color: var(--hud-text);
