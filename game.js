@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Hydro Turbine Thread-Winding — Phase 1 to Phase 11
+   Hydro Turbine Thread-Winding — Phase 1 to Phase 12
    ==========================================================================
    Pure vanilla HTML5 Canvas 2D implementation.
    Sections:
@@ -9,7 +9,7 @@
      4. Canvas Resize & Logical Coordinate System
      5. Player Interaction, Mouse Tracking, Bobbin Collision & Winding (Phases 3, 6, 8, 10)
      6. Main Game Loop & Delta Time
-     7. Update Logic, Turbine Rotation & Thread Tension System (Phases 9, 11)
+     7. Update Logic, Turbine Torque/Rotation & Thread Tension (Phases 9, 11, 12)
      8. Render Pipeline, Environment, Turbine, Bobbin, Thread & Cursor Drawing
      9. HUD Display Synchronization
     10. Bootstrapping
@@ -29,12 +29,16 @@ const GAME_CONFIG = {
   waterLevelY: 568,
   turbineCenterX: 640,
   turbineCenterY: 318,
-  // Phase 11 turbine rotation settings
+  // Phase 11 & Phase 12 turbine rotation and torque settings
   turbine: {
     centerX: 640,
     centerY: 318,
     baseRotationSpeed: 0.45, // Steady clockwise baseline rotation (radians/sec)
-    direction: 1 // 1 = clockwise, -1 = counterclockwise
+    direction: 1, // 1 = clockwise, -1 = counterclockwise
+    maxReverseTorque: 1.0,
+    maxBackspinSpeed: 0.55,
+    torqueResponseRate: 4.5,
+    torqueRecoveryRate: 0.35
   },
   moteCount: 34,
   bubbleCount: 18,
@@ -112,14 +116,18 @@ const gameState = {
   isRunning: false,
   lastTimestamp: 0,
   elapsedTime: 0,
-  // Phase 11 turbine rotation state
+  // Phase 11 & Phase 12 turbine rotation and torque state
   turbine: {
     x: 640,
     y: 318,
     rotationAngle: 0,
     rotationSpeed: 0.45,
     isRotating: true,
-    rotationDirection: 1 // 1 = clockwise, -1 = counterclockwise
+    rotationDirection: 1, // 1 = clockwise, -1 = counterclockwise
+    angularVelocity: 0.45,
+    reverseTorque: 0,
+    targetVelocity: 0.45,
+    isBackspinning: false
   },
   motes: [],
   bubbles: [],
@@ -1156,6 +1164,7 @@ function gameLoop(timestamp) {
 function update(dt) {
   gameState.elapsedTime += dt;
 
+  updateTurbineTorque(dt);
   updateTurbineRotation(dt);
 
   // Update floating air motes
@@ -1184,11 +1193,80 @@ function update(dt) {
   updateTension(dt);
 }
 
-/* --- 7.0 Phase 11: Turbine Rotation ------------------------------------- */
+/* --- 7.0 Phase 11 & Phase 12: Turbine Torque & Rotation ----------------- */
 
 /**
- * Advances turbine rotation smoothly using frame delta time, normalizing
- * the angle to [0, 2*PI) and guarding against invalid numeric values.
+ * Applies a bounded positive reverse torque impulse to the turbine without
+ * modifying thread tension or spool state.
+ * @param {number} amount - Finite positive reverse torque in [0, 1].
+ * @returns {boolean} True if torque was applied, false if input was invalid.
+ */
+function applyReverseTorque(amount) {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) {
+    return false;
+  }
+
+  const cfg = GAME_CONFIG.turbine;
+  const turbine = gameState.turbine;
+  const current = Number.isFinite(turbine.reverseTorque) ? turbine.reverseTorque : 0;
+
+  turbine.reverseTorque = Math.max(
+    0,
+    Math.min(cfg.maxReverseTorque, current + amount)
+  );
+  return true;
+}
+
+/**
+ * Recovers reverse torque gradually and smoothly updates signed turbine
+ * angular velocity, synchronizing speed, direction, and backspin flags.
+ * @param {number} dt
+ */
+function updateTurbineTorque(dt) {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return;
+  }
+
+  const cfg = GAME_CONFIG.turbine;
+  const turbine = gameState.turbine;
+
+  if (!Number.isFinite(turbine.reverseTorque)) {
+    turbine.reverseTorque = 0;
+  }
+  if (!Number.isFinite(turbine.angularVelocity)) {
+    turbine.angularVelocity = cfg.baseRotationSpeed;
+  }
+
+  turbine.reverseTorque = Math.max(
+    0,
+    turbine.reverseTorque - cfg.torqueRecoveryRate * dt
+  );
+
+  const rawTarget =
+    cfg.baseRotationSpeed -
+    turbine.reverseTorque * (cfg.baseRotationSpeed + cfg.maxBackspinSpeed);
+  turbine.targetVelocity = Math.max(
+    -cfg.maxBackspinSpeed,
+    Math.min(cfg.baseRotationSpeed, rawTarget)
+  );
+
+  const blend = 1 - Math.exp(-cfg.torqueResponseRate * dt);
+  const nextVelocity =
+    turbine.angularVelocity + (turbine.targetVelocity - turbine.angularVelocity) * blend;
+
+  turbine.angularVelocity = Math.max(
+    -cfg.maxBackspinSpeed,
+    Math.min(cfg.baseRotationSpeed, nextVelocity)
+  );
+
+  turbine.rotationSpeed = Math.abs(turbine.angularVelocity);
+  turbine.rotationDirection = turbine.angularVelocity >= 0 ? 1 : -1;
+  turbine.isBackspinning = turbine.angularVelocity < -0.01;
+}
+
+/**
+ * Advances turbine rotation smoothly using signed angularVelocity and dt,
+ * normalizing the angle to [0, 2*PI) across forward and backspin motion.
  * @param {number} dt
  */
 function updateTurbineRotation(dt) {
@@ -1197,13 +1275,12 @@ function updateTurbineRotation(dt) {
     return;
   }
 
-  const speed = Number.isFinite(turbine.rotationSpeed)
-    ? Math.max(0, turbine.rotationSpeed)
+  const velocity = Number.isFinite(turbine.angularVelocity)
+    ? turbine.angularVelocity
     : GAME_CONFIG.turbine.baseRotationSpeed;
-  const dir = turbine.rotationDirection >= 0 ? 1 : -1;
   const twoPi = Math.PI * 2;
 
-  const nextAngle = turbine.rotationAngle + speed * dir * dt;
+  const nextAngle = turbine.rotationAngle + velocity * dt;
   if (!Number.isFinite(nextAngle)) {
     turbine.rotationAngle = 0;
     return;
