@@ -328,7 +328,8 @@ const gameState = {
     lastAttemptPointId: null,
     feedbackTimer: 0,
     startedAtElapsed: 0,
-    threadUsed: 0
+    threadUsed: 0,
+    startedWithTimerSeconds: 0
   },
   // Phase 17 cumulative score and one-time event keys
   score: {
@@ -824,6 +825,7 @@ function initObjectiveSystem() {
   objective.feedbackTimer = 0;
   objective.startedAtElapsed = gameState.elapsedTime;
   objective.threadUsed = 0;
+  objective.startedWithTimerSeconds = gameState.hud.timerSeconds;
   gameState.hud.objectiveText = definition.title;
 }
 
@@ -1273,8 +1275,12 @@ function awardObjectiveCompletion(objective) {
   }
 
   const elapsed = gameState.elapsedTime - objective.startedAtElapsed;
-  const allowedTime = Math.max(0, gameState.hud.timerSeconds);
-  if (Number.isFinite(elapsed) && elapsed <= allowedTime) {
+  const allowedTime = Math.max(0, objective.startedWithTimerSeconds);
+  if (
+    Number.isFinite(elapsed) &&
+    elapsed <= allowedTime &&
+    gameState.hud.timerSeconds > 0
+  ) {
     awardScoreOnce(
       `${objective.currentObjectiveId}:time`,
       cfg.timeBonus,
@@ -1523,6 +1529,7 @@ function gameLoop(timestamp) {
  */
 function update(dt) {
   gameState.elapsedTime += dt;
+  updateCycleTimer(dt);
 
   updateTorqueSurges(dt);
   updateTurbineTorque(dt);
@@ -1555,6 +1562,36 @@ function update(dt) {
   updateThreadPath();
   updateObjective(dt);
   updateFog(dt);
+}
+
+/**
+ * Decrements the cycle timer only while gameplay is running and updates its
+ * display only when the visible MM:SS value changes.
+ * @param {number} dt - Elapsed time since the previous frame in seconds.
+ */
+function updateCycleTimer(dt) {
+  const hud = gameState.hud;
+  if (
+    !gameState.isRunning ||
+    !Number.isFinite(dt) ||
+    dt <= 0 ||
+    !Number.isFinite(hud.timerSeconds) ||
+    hud.timerSeconds <= 0
+  ) {
+    return;
+  }
+
+  hud.timerSeconds = Math.max(0, hud.timerSeconds - dt);
+  if (hud.timerSeconds <= 1e-9) {
+    hud.timerSeconds = 0;
+  }
+
+  if (hudElements.timer) {
+    const timerText = formatTimer(hud.timerSeconds);
+    if (hudElements.timer.textContent !== timerText) {
+      hudElements.timer.textContent = timerText;
+    }
+  }
 }
 
 /* --- 7.0 Phase 11, Phase 12 & Phase 15: Turbine Torque & Rotation -------- */
@@ -4675,7 +4712,7 @@ function updateObjectiveHud() {
  * @returns {string}
  */
 function formatTimer(totalSeconds) {
-  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
+  const safeSeconds = Math.max(0, Math.ceil(totalSeconds));
   const minutes = Math.floor(safeSeconds / 60);
   const seconds = safeSeconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
