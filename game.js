@@ -334,6 +334,7 @@ const gameState = {
   // Phase 18 terminal failure state
   failure: {
     isFailed: false,
+    hasTriggered: false,
     reason: null
   },
   // Phase 17 cumulative score and one-time event keys
@@ -1766,7 +1767,11 @@ function updateCycleTimer(dt) {
  * @returns {boolean} True if a failure was triggered.
  */
 function updateFailureState() {
-  if (gameState.failure.isFailed || gameState.objective.isComplete) {
+  if (
+    gameState.failure.hasTriggered ||
+    gameState.failure.isFailed ||
+    gameState.objective.isComplete
+  ) {
     return false;
   }
 
@@ -1787,10 +1792,15 @@ function updateFailureState() {
  */
 function triggerFailure(reason) {
   const failure = gameState.failure;
-  if (failure.isFailed || gameState.objective.isComplete) {
+  if (
+    failure.hasTriggered ||
+    failure.isFailed ||
+    gameState.objective.isComplete
+  ) {
     return false;
   }
 
+  failure.hasTriggered = true;
   failure.isFailed = true;
   failure.reason = reason;
 
