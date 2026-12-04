@@ -1227,6 +1227,9 @@ function initPauseControls() {
   if (hudElements.btnResume) {
     hudElements.btnResume.addEventListener("click", handleResumeButtonClick);
   }
+  if (hudElements.btnRetryLevel) {
+    hudElements.btnRetryLevel.addEventListener("click", handleRetryButtonClick);
+  }
 }
 
 function handleKeyDown(event) {
@@ -1266,6 +1269,13 @@ function handleResumeButtonClick() {
     return false;
   }
   return resumeGame();
+}
+
+function handleRetryButtonClick() {
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.FAILED) {
+    return false;
+  }
+  return retryCurrentLevel();
 }
 
 /**
@@ -1431,6 +1441,65 @@ function showPauseOverlay() {
     typeof hudElements.btnResume.focus === "function"
   ) {
     hudElements.btnResume.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Displays #gameModal configured for a terminal level failure (TIME EXPIRED
+ * or SPOOL EMPTY) and moves keyboard focus to #btnRetryLevel.
+ * @param {string} reason
+ */
+function showFailureOverlay(reason) {
+  const modal = hudElements.gameModal;
+  if (!modal) {
+    return;
+  }
+
+  const level = GAME_CONFIG.levels[gameState.levelProgression.currentLevelIndex];
+  const levelLabel = level ? level.label : gameState.hud.levelText;
+  const safeReason =
+    typeof reason === "string" && reason.trim() ? reason.trim() : "LEVEL FAILED";
+
+  if (hudElements.gameModalTitle) {
+    hudElements.gameModalTitle.textContent = "LEVEL FAILED";
+  }
+  if (hudElements.gameModalMessage) {
+    const detail =
+      safeReason === "SPOOL EMPTY"
+        ? "Thread spool ran empty before completing the pattern."
+        : safeReason === "TIME EXPIRED"
+          ? "Cycle timer expired before completing the pattern."
+          : "Objective failed before completing the pattern.";
+    hudElements.gameModalMessage.textContent = `${levelLabel} · ${safeReason} — ${detail}`;
+  }
+  if (hudElements.gameModalScore) {
+    const score = Number.isFinite(gameState.score.current)
+      ? Math.max(GAME_CONFIG.scoring.minimumScore, Math.floor(gameState.score.current))
+      : GAME_CONFIG.scoring.initialScore;
+    hudElements.gameModalScore.textContent = score.toLocaleString();
+  }
+
+  if (hudElements.btnResume) {
+    hudElements.btnResume.hidden = true;
+  }
+  if (hudElements.btnRetryLevel) {
+    hudElements.btnRetryLevel.hidden = false;
+  }
+  if (hudElements.btnRestartCampaign) {
+    hudElements.btnRestartCampaign.hidden = true;
+  }
+  if (hudElements.btnPlayAgain) {
+    hudElements.btnPlayAgain.hidden = true;
+  }
+
+  modal.hidden = false;
+
+  if (
+    hudElements.btnRetryLevel &&
+    !hudElements.btnRetryLevel.hidden &&
+    typeof hudElements.btnRetryLevel.focus === "function"
+  ) {
+    hudElements.btnRetryLevel.focus({ preventScroll: true });
   }
 }
 
@@ -2532,6 +2601,49 @@ function restoreScoreToLevelStart() {
 }
 
 /**
+ * Removes only current-level deduplication keys from score, visual effects,
+ * and audio event records, preserving previous levels and torque-surge keys.
+ * @param {string} levelId
+ */
+function clearLevelAttemptEventKeys(levelId) {
+  if (typeof levelId !== "string" || levelId.trim() === "") {
+    return false;
+  }
+
+  const levelPrefix = `${levelId}:`;
+
+  gameState.score.awardedEvents = gameState.score.awardedEvents.filter(
+    (eventKey) => typeof eventKey === "string" && !eventKey.startsWith(levelPrefix)
+  );
+
+  const vfxKeys = gameState.visualEffects.emittedEventKeys;
+  for (const eventKey of Array.from(vfxKeys)) {
+    if (typeof eventKey === "string" && eventKey.startsWith(levelPrefix)) {
+      vfxKeys.delete(eventKey);
+    }
+  }
+
+  const audioKeys = gameState.audio.emittedEventKeys;
+  const exactLevelStartKey = `level-start:${levelId}`;
+  const exactVictoryKey = `victory:${levelId}`;
+  const failurePrefix = `failure:${levelId}:`;
+  const objectivePrefix = `objective-complete:${levelId}:`;
+
+  for (const eventKey of Array.from(audioKeys)) {
+    if (
+      eventKey === exactLevelStartKey ||
+      eventKey === exactVictoryKey ||
+      (typeof eventKey === "string" &&
+        (eventKey.startsWith(failurePrefix) || eventKey.startsWith(objectivePrefix)))
+    ) {
+      audioKeys.delete(eventKey);
+    }
+  }
+
+  return true;
+}
+
+/**
  * Expires temporary objective feedback while keeping completion persistent.
  * @param {number} dt
  */
@@ -2861,12 +2973,16 @@ function triggerFailure(reason) {
   winding.hasAdvancedThisDrag = false;
 
   const interaction = gameState.interaction;
+  interaction.isInside = false;
   interaction.isMouseDown = false;
   interaction.state = "FAILED";
   interaction.statusHoldTimer = 0;
 
+  updateBobbinInteraction();
+  updateCanvasCursorVisibility(false);
   updateThreadPath();
   setInteractionStatus(reason, "amber");
+  showFailureOverlay(reason);
   return true;
 }
 
@@ -3036,6 +3152,37 @@ function initializeNextLevel(levelIndex) {
   const level = GAME_CONFIG.levels[levelIndex];
   queueAudioEffect("levelTransition", `level-start:${level.id}`);
   return true;
+}
+
+/**
+ * Retries the current failed level by rolling back score to scoreAtLevelStart,
+ * clearing only current-level deduplication keys, and resetting level state.
+ * @returns {boolean} True when retry succeeds.
+ */
+function retryCurrentLevel() {
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.FAILED ||
+    !gameState.failure.isFailed ||
+    progression.allLevelsCompleted
+  ) {
+    return false;
+  }
+
+  const levelIndex = progression.currentLevelIndex;
+  const level = GAME_CONFIG.levels[levelIndex];
+  if (!Number.isInteger(levelIndex) || !level) {
+    return false;
+  }
+
+  restoreScoreToLevelStart();
+  clearLevelAttemptEventKeys(level.id);
+
+  if (!applyLevelReset(levelIndex)) {
+    return false;
+  }
+
+  return gameState.lifecycleState === GAME_LIFECYCLE_STATES.PLAYING;
 }
 
 /* --- 7.0 Phase 11, Phase 12 & Phase 15: Turbine Torque & Rotation -------- */
