@@ -1230,6 +1230,12 @@ function initPauseControls() {
   if (hudElements.btnRetryLevel) {
     hudElements.btnRetryLevel.addEventListener("click", handleRetryButtonClick);
   }
+  if (hudElements.btnRestartCampaign) {
+    hudElements.btnRestartCampaign.addEventListener("click", handleRestartCampaignClick);
+  }
+  if (hudElements.btnPlayAgain) {
+    hudElements.btnPlayAgain.addEventListener("click", handlePlayAgainClick);
+  }
 }
 
 function handleKeyDown(event) {
@@ -1276,6 +1282,27 @@ function handleRetryButtonClick() {
     return false;
   }
   return retryCurrentLevel();
+}
+
+function handleRestartCampaignClick() {
+  const state = gameState.lifecycleState;
+  if (
+    state !== GAME_LIFECYCLE_STATES.PAUSED &&
+    state !== GAME_LIFECYCLE_STATES.FAILED
+  ) {
+    return false;
+  }
+  return restartCampaign();
+}
+
+function handlePlayAgainClick() {
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED ||
+    !gameState.levelProgression.allLevelsCompleted
+  ) {
+    return false;
+  }
+  return playAgainFromVictory();
 }
 
 /**
@@ -1401,17 +1428,25 @@ function resumeGame() {
   return true;
 }
 
-function showPauseOverlay() {
+function renderGameOverlay({
+  title,
+  message,
+  showResume = false,
+  showRetry = false,
+  showRestart = false,
+  showPlayAgain = false,
+  focusButton = null
+}) {
   const modal = hudElements.gameModal;
   if (!modal) {
     return;
   }
 
   if (hudElements.gameModalTitle) {
-    hudElements.gameModalTitle.textContent = "GAME PAUSED";
+    hudElements.gameModalTitle.textContent = title;
   }
   if (hudElements.gameModalMessage) {
-    hudElements.gameModalMessage.textContent = "Turbine winding paused.";
+    hudElements.gameModalMessage.textContent = message;
   }
   if (hudElements.gameModalScore) {
     const score = Number.isFinite(gameState.score.current)
@@ -1421,27 +1456,39 @@ function showPauseOverlay() {
   }
 
   if (hudElements.btnResume) {
-    hudElements.btnResume.hidden = false;
+    hudElements.btnResume.hidden = !showResume;
   }
   if (hudElements.btnRetryLevel) {
-    hudElements.btnRetryLevel.hidden = true;
+    hudElements.btnRetryLevel.hidden = !showRetry;
   }
   if (hudElements.btnRestartCampaign) {
-    hudElements.btnRestartCampaign.hidden = true;
+    hudElements.btnRestartCampaign.hidden = !showRestart;
   }
   if (hudElements.btnPlayAgain) {
-    hudElements.btnPlayAgain.hidden = true;
+    hudElements.btnPlayAgain.hidden = !showPlayAgain;
   }
 
   modal.hidden = false;
 
   if (
-    hudElements.btnResume &&
-    !hudElements.btnResume.hidden &&
-    typeof hudElements.btnResume.focus === "function"
+    focusButton &&
+    !focusButton.hidden &&
+    typeof focusButton.focus === "function"
   ) {
-    hudElements.btnResume.focus({ preventScroll: true });
+    focusButton.focus({ preventScroll: true });
   }
+}
+
+function showPauseOverlay() {
+  renderGameOverlay({
+    title: "GAME PAUSED",
+    message: "Turbine winding paused.",
+    showResume: true,
+    showRetry: false,
+    showRestart: true,
+    showPlayAgain: false,
+    focusButton: hudElements.btnResume
+  });
 }
 
 /**
@@ -1450,57 +1497,42 @@ function showPauseOverlay() {
  * @param {string} reason
  */
 function showFailureOverlay(reason) {
-  const modal = hudElements.gameModal;
-  if (!modal) {
-    return;
-  }
-
   const level = GAME_CONFIG.levels[gameState.levelProgression.currentLevelIndex];
   const levelLabel = level ? level.label : gameState.hud.levelText;
   const safeReason =
     typeof reason === "string" && reason.trim() ? reason.trim() : "LEVEL FAILED";
+  const detail =
+    safeReason === "SPOOL EMPTY"
+      ? "Thread spool ran empty before completing the pattern."
+      : safeReason === "TIME EXPIRED"
+        ? "Cycle timer expired before completing the pattern."
+        : "Objective failed before completing the pattern.";
 
-  if (hudElements.gameModalTitle) {
-    hudElements.gameModalTitle.textContent = "LEVEL FAILED";
-  }
-  if (hudElements.gameModalMessage) {
-    const detail =
-      safeReason === "SPOOL EMPTY"
-        ? "Thread spool ran empty before completing the pattern."
-        : safeReason === "TIME EXPIRED"
-          ? "Cycle timer expired before completing the pattern."
-          : "Objective failed before completing the pattern.";
-    hudElements.gameModalMessage.textContent = `${levelLabel} · ${safeReason} — ${detail}`;
-  }
-  if (hudElements.gameModalScore) {
-    const score = Number.isFinite(gameState.score.current)
-      ? Math.max(GAME_CONFIG.scoring.minimumScore, Math.floor(gameState.score.current))
-      : GAME_CONFIG.scoring.initialScore;
-    hudElements.gameModalScore.textContent = score.toLocaleString();
-  }
+  renderGameOverlay({
+    title: "LEVEL FAILED",
+    message: `${levelLabel} · ${safeReason} — ${detail}`,
+    showResume: false,
+    showRetry: true,
+    showRestart: true,
+    showPlayAgain: false,
+    focusButton: hudElements.btnRetryLevel
+  });
+}
 
-  if (hudElements.btnResume) {
-    hudElements.btnResume.hidden = true;
-  }
-  if (hudElements.btnRetryLevel) {
-    hudElements.btnRetryLevel.hidden = false;
-  }
-  if (hudElements.btnRestartCampaign) {
-    hudElements.btnRestartCampaign.hidden = true;
-  }
-  if (hudElements.btnPlayAgain) {
-    hudElements.btnPlayAgain.hidden = true;
-  }
-
-  modal.hidden = false;
-
-  if (
-    hudElements.btnRetryLevel &&
-    !hudElements.btnRetryLevel.hidden &&
-    typeof hudElements.btnRetryLevel.focus === "function"
-  ) {
-    hudElements.btnRetryLevel.focus({ preventScroll: true });
-  }
+/**
+ * Displays #gameModal configured for campaign victory (ALL_LEVELS_COMPLETED)
+ * showing final score and focusing #btnPlayAgain.
+ */
+function showVictoryOverlay() {
+  renderGameOverlay({
+    title: "CAMPAIGN COMPLETE",
+    message: `All ${GAME_CONFIG.levels.length} hydroelectric turbine levels completed.`,
+    showResume: false,
+    showRetry: false,
+    showRestart: false,
+    showPlayAgain: true,
+    focusButton: hudElements.btnPlayAgain
+  });
 }
 
 function hideGameOverlay() {
@@ -2837,7 +2869,9 @@ function update(dt) {
 
   if (
     gameState.lifecycleState === GAME_LIFECYCLE_STATES.FAILED ||
-    gameState.failure.isFailed
+    gameState.failure.isFailed ||
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED ||
+    gameState.levelProgression.allLevelsCompleted
   ) {
     return;
   }
@@ -3009,8 +3043,10 @@ function processPendingLevelTransition() {
     progression.allLevelsCompleted = true;
     setGameLifecycleState(GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED);
     gameState.interaction.state = "ALL_LEVELS_COMPLETED";
+    updateCanvasCursorVisibility(false);
     queueAudioEffect("victory", `victory:${progression.currentLevelId}`);
     setInteractionStatus("ALL LEVELS COMPLETE", "teal");
+    showVictoryOverlay();
     return true;
   }
 
@@ -3183,6 +3219,68 @@ function retryCurrentLevel() {
   }
 
   return gameState.lifecycleState === GAME_LIFECYCLE_STATES.PLAYING;
+}
+
+/**
+ * Resets all campaign-wide state (score, award/VFX/audio event histories,
+ * progression, elapsedTime, fog, ambient motes/bubbles, surge counter) and
+ * starts Level 1 cleanly while preserving audio mute & reusable AudioContext.
+ * @returns {boolean} True when campaign reset succeeds.
+ */
+function resetCampaignToLevelOne() {
+  gameState.levelProgression.allLevelsCompleted = false;
+  gameState.levelProgression.transitionPending = false;
+
+  gameState.score.current = GAME_CONFIG.scoring.initialScore;
+  gameState.score.scoreAtLevelStart = GAME_CONFIG.scoring.initialScore;
+  gameState.score.awardedEvents = [];
+  gameState.score.lastChangeReason = "";
+
+  gameState.visualEffects.emittedEventKeys.clear();
+  gameState.visualEffects.particles = [];
+  gameState.audio.emittedEventKeys.clear();
+  gameState.torqueSurge.eventCount = 0;
+
+  gameState.elapsedTime = 0;
+  gameState.turbine.rotationAngle = 0;
+  initFog();
+  initAmbientParticles();
+
+  if (!applyLevelReset(0)) {
+    return false;
+  }
+
+  captureScoreAtLevelStart();
+  return gameState.lifecycleState === GAME_LIFECYCLE_STATES.PLAYING;
+}
+
+/**
+ * Restarts the full campaign from Level 1 when invoked from PAUSED or FAILED.
+ * @returns {boolean} True when restart succeeds.
+ */
+function restartCampaign() {
+  const state = gameState.lifecycleState;
+  if (
+    state !== GAME_LIFECYCLE_STATES.PAUSED &&
+    state !== GAME_LIFECYCLE_STATES.FAILED
+  ) {
+    return false;
+  }
+  return resetCampaignToLevelOne();
+}
+
+/**
+ * Starts a fresh Level 1 campaign when invoked from ALL_LEVELS_COMPLETED.
+ * @returns {boolean} True when replay succeeds.
+ */
+function playAgainFromVictory() {
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED ||
+    !gameState.levelProgression.allLevelsCompleted
+  ) {
+    return false;
+  }
+  return resetCampaignToLevelOne();
 }
 
 /* --- 7.0 Phase 11, Phase 12 & Phase 15: Turbine Torque & Rotation -------- */
