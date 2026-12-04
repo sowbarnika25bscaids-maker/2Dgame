@@ -683,12 +683,14 @@ const gameState = {
     statusText: "READY TO WIND",
     statusLed: "teal"
   },
-  // Phase 3 mouse and interaction state
+  // Phase 3 & Phase 35 pointer / mouse interaction state
   interaction: {
     mouseX: 0,
     mouseY: 0,
     isInside: false,
     isMouseDown: false,
+    activePointerId: null,
+    activePointerType: null,
     state: "READY",
     lastClickX: null,
     lastClickY: null,
@@ -1193,8 +1195,9 @@ function endLogicalFrame(ctx) {
    ========================================================================== */
 
 /**
- * Registers mouse listeners on the game canvas for logical coordinate
- * tracking, click pulse feedback, and non-intrusive HUD updates.
+ * Registers unified Pointer Events (touch, mouse, stylus) on the game canvas
+ * with capture and active-pointer-ID isolation, avoiding duplicate mouse
+ * compatibility events, or falls back to legacy mouse events if unsupported.
  */
 function initInteraction() {
   const canvas = viewport.canvas;
@@ -1203,14 +1206,55 @@ function initInteraction() {
   }
 
   gameState.interaction.listenersBound = true;
-  canvas.addEventListener("mousemove", handleCanvasMouseMove);
-  canvas.addEventListener("mousedown", handleCanvasMouseDown);
-  canvas.addEventListener("mouseup", handleCanvasMouseUp);
-  canvas.addEventListener("mouseleave", handleCanvasMouseLeave);
+  if (typeof window.PointerEvent === "function") {
+    canvas.addEventListener("pointermove", handleCanvasPointerMove);
+    canvas.addEventListener("pointerdown", handleCanvasPointerDown);
+    canvas.addEventListener("pointerup", handleCanvasPointerUp);
+    canvas.addEventListener("pointercancel", handleCanvasPointerCancel);
+    canvas.addEventListener("lostpointercapture", handleCanvasLostPointerCapture);
+    canvas.addEventListener("pointerleave", handleCanvasPointerLeave);
+  } else {
+    canvas.addEventListener("mousemove", handleCanvasMouseMove);
+    canvas.addEventListener("mousedown", handleCanvasMouseDown);
+    canvas.addEventListener("mouseup", handleCanvasMouseUp);
+    canvas.addEventListener("mouseleave", handleCanvasMouseLeave);
+    window.addEventListener("mouseup", handleWindowMouseUp);
+  }
 
-  // Clear pressed state safely if the button is released outside the canvas
-  window.addEventListener("mouseup", handleWindowMouseUp);
-  window.addEventListener("blur", handleCanvasMouseLeave);
+  window.addEventListener("blur", handleWindowBlur);
+}
+
+function releaseActivePointerCapture(pointerId) {
+  const canvas = viewport.canvas;
+  const targetId =
+    pointerId !== undefined && pointerId !== null
+      ? pointerId
+      : gameState.interaction.activePointerId;
+  if (
+    !canvas ||
+    targetId === null ||
+    targetId === undefined ||
+    typeof canvas.releasePointerCapture !== "function"
+  ) {
+    return;
+  }
+
+  try {
+    if (
+      typeof canvas.hasPointerCapture !== "function" ||
+      canvas.hasPointerCapture(targetId)
+    ) {
+      canvas.releasePointerCapture(targetId);
+    }
+  } catch (_) {
+    // Capture may already be released by browser cancellation or window blur
+  }
+}
+
+function clearActivePointerState(pointerId) {
+  releaseActivePointerCapture(pointerId);
+  gameState.interaction.activePointerId = null;
+  gameState.interaction.activePointerType = null;
 }
 
 /**
@@ -1376,6 +1420,7 @@ function pauseGame() {
   }
 
   const interaction = gameState.interaction;
+  clearActivePointerState();
   interaction.isMouseDown = false;
   interaction.isInside = false;
   interaction.statusHoldTimer = 0;
@@ -1408,6 +1453,7 @@ function resumeGame() {
   hideGameOverlay();
 
   const interaction = gameState.interaction;
+  clearActivePointerState();
   interaction.isMouseDown = false;
   interaction.isInside = false;
   interaction.statusHoldTimer = 0;
@@ -1555,17 +1601,34 @@ function hideGameOverlay() {
   }
 }
 
-function handleCanvasMouseMove(event) {
+function handlePointerMoveInput(event) {
   if (isGameplayInputLocked()) {
+    return;
+  }
+
+  const interaction = gameState.interaction;
+  if (
+    event.pointerId !== undefined &&
+    interaction.activePointerId !== null &&
+    event.pointerId !== interaction.activePointerId
+  ) {
+    return;
+  }
+
+  if (
+    interaction.activePointerId === null &&
+    event.pointerType === "touch" &&
+    event.isPrimary === false
+  ) {
     return;
   }
 
   const pos = screenToLogical(event.clientX, event.clientY);
   const inside = isInsideGameplayArea(pos.x, pos.y);
-  const interaction = gameState.interaction;
+  const isTouch = event.pointerType === "touch";
 
   interaction.isInside = inside;
-  updateCanvasCursorVisibility(inside);
+  updateCanvasCursorVisibility(inside && !isTouch);
 
   if (!inside) {
     updateBobbinInteraction();
@@ -1592,13 +1655,26 @@ function handleCanvasMouseMove(event) {
   }
 }
 
-function handleCanvasMouseDown(event) {
+function handlePointerDownInput(event) {
   if (isGameplayInputLocked()) {
     return;
   }
 
   // Ignore non-primary mouse buttons or events originating outside the canvas
-  if (event.button !== 0 || event.target !== viewport.canvas) {
+  if (event.target !== viewport.canvas) {
+    return;
+  }
+  const pointerType = event.pointerType || "mouse";
+  if (pointerType === "mouse" && typeof event.button === "number" && event.button !== 0) {
+    return;
+  }
+
+  const interaction = gameState.interaction;
+  if (
+    event.pointerId !== undefined &&
+    interaction.activePointerId !== null &&
+    event.pointerId !== interaction.activePointerId
+  ) {
     return;
   }
 
@@ -1607,7 +1683,24 @@ function handleCanvasMouseDown(event) {
     return;
   }
 
-  const interaction = gameState.interaction;
+  if (pointerType === "touch" && typeof event.preventDefault === "function" && event.cancelable) {
+    event.preventDefault();
+  }
+
+  interaction.activePointerId = event.pointerId !== undefined ? event.pointerId : null;
+  interaction.activePointerType = pointerType;
+  if (
+    event.pointerId !== undefined &&
+    viewport.canvas &&
+    typeof viewport.canvas.setPointerCapture === "function"
+  ) {
+    try {
+      viewport.canvas.setPointerCapture(event.pointerId);
+    } catch (_) {
+      // Synthetic events without a live browser pointer may not allow capture
+    }
+  }
+
   interaction.mouseX = pos.x;
   interaction.mouseY = pos.y;
   interaction.isInside = true;
@@ -1618,7 +1711,7 @@ function handleCanvasMouseDown(event) {
   interaction.lastClickTime = gameState.elapsedTime;
   interaction.clickCount += 1;
 
-  updateCanvasCursorVisibility(true);
+  updateCanvasCursorVisibility(pointerType !== "touch");
   spawnClickPulse(pos.x, pos.y);
 
   const collision = updateBobbinInteraction();
@@ -1636,11 +1729,13 @@ function handleCanvasMouseDown(event) {
     return;
   }
   if (startResult === "incorrect-objective") {
+    clearActivePointerState(event.pointerId);
     interaction.isMouseDown = false;
     interaction.statusHoldTimer = GAME_CONFIG.objectives.feedbackDuration;
     return;
   }
   if (startResult === "spool-empty") {
+    clearActivePointerState(event.pointerId);
     interaction.isMouseDown = false;
     interaction.state = "SPOOL_EMPTY";
     interaction.statusHoldTimer = 0;
@@ -1648,6 +1743,7 @@ function handleCanvasMouseDown(event) {
     return;
   }
   if (startResult === "level-complete") {
+    clearActivePointerState(event.pointerId);
     interaction.isMouseDown = false;
     interaction.statusHoldTimer = 0;
     return;
@@ -1662,41 +1758,24 @@ function handleCanvasMouseDown(event) {
   setInteractionStatus("INVALID WINDING POSITION", "amber");
 }
 
-function handleCanvasMouseUp(event) {
-  if (event.button !== 0) {
-    return;
-  }
-
+function handlePointerUpInput(event) {
   const interaction = gameState.interaction;
   if (
-    gameState.failure.isFailed ||
-    gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED
+    event &&
+    event.pointerId !== undefined &&
+    interaction.activePointerId !== null &&
+    event.pointerId !== interaction.activePointerId
   ) {
-    interaction.isMouseDown = false;
     return;
   }
 
-  if (!interaction.isMouseDown) {
+  const pointerType = event?.pointerType || interaction.activePointerType || "mouse";
+  if (pointerType === "mouse" && typeof event?.button === "number" && event.button !== 0) {
     return;
   }
 
-  interaction.isMouseDown = false;
-  if (gameState.winding.isWinding) {
-    stopWinding();
-    return;
-  }
+  clearActivePointerState(event?.pointerId);
 
-  if (isGameplayInputLocked()) {
-    return;
-  }
-
-  if (interaction.statusHoldTimer <= 0) {
-    applyIdleInteractionStatus();
-  }
-}
-
-function handleWindowMouseUp() {
-  const interaction = gameState.interaction;
   if (
     gameState.failure.isFailed ||
     gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED
@@ -1712,7 +1791,18 @@ function handleWindowMouseUp() {
   interaction.isMouseDown = false;
   if (gameState.winding.isWinding) {
     stopWinding();
+    if (pointerType === "touch") {
+      interaction.isInside = false;
+      updateCanvasCursorVisibility(false);
+      updateBobbinInteraction();
+    }
     return;
+  }
+
+  if (pointerType === "touch") {
+    interaction.isInside = false;
+    updateCanvasCursorVisibility(false);
+    updateBobbinInteraction();
   }
 
   if (isGameplayInputLocked()) {
@@ -1724,9 +1814,122 @@ function handleWindowMouseUp() {
   }
 }
 
+function cancelActivePointerInteraction(pointerId) {
+  const interaction = gameState.interaction;
+  if (
+    pointerId !== undefined &&
+    interaction.activePointerId !== null &&
+    pointerId !== interaction.activePointerId
+  ) {
+    return;
+  }
+
+  const wasActive =
+    interaction.isMouseDown ||
+    gameState.winding.isWinding ||
+    interaction.activePointerId !== null;
+  clearActivePointerState(pointerId);
+  interaction.isInside = false;
+  interaction.isMouseDown = false;
+  updateCanvasCursorVisibility(false);
+  updateBobbinInteraction();
+
+  if (!wasActive) {
+    return;
+  }
+
+  if (
+    gameState.failure.isFailed ||
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED ||
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.ALL_LEVELS_COMPLETED ||
+    gameState.levelProgression.allLevelsCompleted
+  ) {
+    if (gameState.winding.isWinding) {
+      gameState.winding.isWinding = false;
+      gameState.winding.direction = null;
+      gameState.winding.previewPoint = null;
+      gameState.winding.visualPreviewPoint = null;
+      gameState.winding.hasAdvancedThisDrag = false;
+      updateThreadPath();
+    }
+    return;
+  }
+
+  if (gameState.winding.isWinding) {
+    stopWinding();
+    return;
+  }
+
+  if (interaction.statusHoldTimer <= 0) {
+    applyIdleInteractionStatus();
+  }
+}
+
+function handleCanvasPointerMove(event) {
+  handlePointerMoveInput(event);
+}
+
+function handleCanvasPointerDown(event) {
+  handlePointerDownInput(event);
+}
+
+function handleCanvasPointerUp(event) {
+  handlePointerUpInput(event);
+}
+
+function handleCanvasPointerCancel(event) {
+  cancelActivePointerInteraction(event?.pointerId);
+}
+
+function handleCanvasLostPointerCapture(event) {
+  const interaction = gameState.interaction;
+  if (
+    interaction.activePointerId === null ||
+    (event?.pointerId !== undefined && event.pointerId !== interaction.activePointerId)
+  ) {
+    return;
+  }
+  cancelActivePointerInteraction(event?.pointerId);
+}
+
+function handleCanvasPointerLeave(event) {
+  const interaction = gameState.interaction;
+  if (
+    event?.pointerId !== undefined &&
+    interaction.activePointerId !== null &&
+    event.pointerId === interaction.activePointerId
+  ) {
+    // Captured drags continue tracking cleanly until pointerup/pointercancel
+    return;
+  }
+  handleCanvasMouseLeave();
+}
+
+function handleWindowBlur() {
+  cancelActivePointerInteraction();
+  handleCanvasMouseLeave();
+}
+
+function handleCanvasMouseMove(event) {
+  handlePointerMoveInput(event);
+}
+
+function handleCanvasMouseDown(event) {
+  handlePointerDownInput(event);
+}
+
+function handleCanvasMouseUp(event) {
+  handlePointerUpInput(event);
+}
+
+function handleWindowMouseUp() {
+  handlePointerUpInput();
+}
+
 function handleCanvasMouseLeave() {
   const interaction = gameState.interaction;
   if (gameState.failure.isFailed) {
+    clearActivePointerState();
     interaction.isInside = false;
     interaction.isMouseDown = false;
     updateCanvasCursorVisibility(false);
@@ -1734,6 +1937,7 @@ function handleCanvasMouseLeave() {
   }
 
   if (isGameplayInputLocked()) {
+    clearActivePointerState();
     interaction.isInside = false;
     interaction.isMouseDown = false;
     updateCanvasCursorVisibility(false);
@@ -1743,6 +1947,7 @@ function handleCanvasMouseLeave() {
     return;
   }
 
+  clearActivePointerState();
   interaction.isInside = false;
   interaction.isMouseDown = false;
   updateCanvasCursorVisibility(false);
@@ -3007,6 +3212,7 @@ function triggerFailure(reason) {
   winding.hasAdvancedThisDrag = false;
 
   const interaction = gameState.interaction;
+  clearActivePointerState();
   interaction.isInside = false;
   interaction.isMouseDown = false;
   interaction.state = "FAILED";
@@ -3110,6 +3316,7 @@ function applyLevelReset(levelIndex) {
   winding.visualPreviewPoint = null;
 
   const interaction = gameState.interaction;
+  clearActivePointerState();
   interaction.isInside = false;
   interaction.isMouseDown = false;
   interaction.state = "READY";
