@@ -107,13 +107,35 @@
           <span class="control-divider" aria-hidden="true"></span>
           <div class="control-item">
             <kbd class="control-key">ESC</kbd>
-            <span class="control-desc">Pause (Coming Soon)</span>
+            <span class="control-desc">Pause / Resume</span>
           </div>
           <span class="control-divider" aria-hidden="true"></span>
           <button id="audioToggle" class="audio-toggle" type="button" aria-label="Enable sound"
             aria-pressed="false">SOUND OFF</button>
         </nav>
       </footer>
+    </div>
+
+    <!-- Phase 34B: Reusable Pause / Failure / Victory Overlay Foundation -->
+    <div id="gameModal" class="game-modal-backdrop" role="dialog" aria-modal="true"
+      aria-labelledby="gameModalTitle" aria-describedby="gameModalMessage" hidden>
+      <section class="hud-panel game-modal-card">
+        <div class="game-modal-header">
+          <span class="status-led status-led--teal" aria-hidden="true"></span>
+          <h2 id="gameModalTitle" class="game-modal-title">GAME PAUSED</h2>
+        </div>
+        <p id="gameModalMessage" class="game-modal-message">Turbine winding paused.</p>
+        <div class="game-modal-score-box">
+          <span class="hud-label">SCORE</span>
+          <span id="gameModalScore" class="game-modal-score">0</span>
+        </div>
+        <div class="game-modal-actions">
+          <button id="btnResume" class="modal-btn modal-btn--primary" type="button">Resume</button>
+          <button id="btnRetryLevel" class="modal-btn" type="button">Retry Level</button>
+          <button id="btnRestartCampaign" class="modal-btn" type="button">Restart Campaign</button>
+          <button id="btnPlayAgain" class="modal-btn modal-btn--primary" type="button">Play Again</button>
+        </div>
+      </section>
     </div>
   </main>
 

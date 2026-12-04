@@ -431,6 +431,135 @@ body {
   background: rgba(131, 169, 196, 0.25);
 }
 
+/* ==========================================================================
+   Phase 34B — Reusable Pause / Failure / Victory Overlay
+   ========================================================================== */
+
+.game-modal-backdrop[hidden],
+.modal-btn[hidden] {
+  display: none !important;
+}
+
+.game-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 3vw, 24px);
+  background: rgba(4, 9, 15, 0.72);
+  backdrop-filter: blur(5px);
+  pointer-events: auto;
+}
+
+.game-modal-card {
+  width: min(100%, 420px);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: clamp(16px, 3vw, 24px);
+  border-color: var(--hud-border-bright);
+  box-shadow:
+    inset 0 1px 0 rgba(131, 169, 196, 0.25),
+    0 16px 40px rgba(2, 7, 13, 0.85),
+    0 0 24px rgba(45, 179, 196, 0.16);
+}
+
+.game-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.game-modal-title {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: clamp(16px, 2vw, 22px);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--hud-cyan);
+  text-shadow: 0 0 12px rgba(92, 224, 236, 0.35);
+}
+
+.game-modal-message {
+  font-size: clamp(12px, 1.2vw, 14px);
+  line-height: 1.45;
+  color: var(--hud-text);
+  overflow-wrap: anywhere;
+}
+
+.game-modal-score-box {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(5, 13, 21, 0.72);
+  border: 1px solid rgba(83, 134, 163, 0.32);
+  border-radius: 4px;
+}
+
+.game-modal-score {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(16px, 1.8vw, 21px);
+  font-weight: 700;
+  color: #e8feff;
+  letter-spacing: 0.06em;
+}
+
+.game-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 2px;
+}
+
+.modal-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 9px 14px;
+  border: 1px solid rgba(92, 224, 236, 0.42);
+  border-radius: 4px;
+  background: rgba(14, 41, 56, 0.9);
+  color: var(--hud-text);
+  font: 700 clamp(11px, 1vw, 13px) Consolas, "Cascadia Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.modal-btn--primary {
+  background: linear-gradient(180deg, rgba(24, 88, 107, 0.95) 0%, rgba(13, 52, 66, 0.95) 100%);
+  border-color: rgba(108, 229, 240, 0.65);
+  color: #e8feff;
+  box-shadow: 0 0 12px rgba(45, 179, 196, 0.22);
+}
+
+.modal-btn:hover {
+  background: rgba(24, 72, 92, 0.95);
+  border-color: var(--hud-cyan);
+  box-shadow: 0 0 12px rgba(92, 224, 236, 0.24);
+}
+
+.modal-btn--primary:hover {
+  background: linear-gradient(180deg, rgba(34, 114, 138, 0.98) 0%, rgba(18, 69, 87, 0.98) 100%);
+}
+
+.modal-btn:active {
+  transform: translateY(1px);
+}
+
+.modal-btn:focus-visible {
+  outline: 2px solid #e8feff;
+  outline-offset: 2px;
+}
+
 /* Compact adjustments for narrower viewports while keeping single-screen fit */
 @media (max-width: 920px) {
   .hud-top {
@@ -479,5 +608,16 @@ body {
   .hud-status {
     width: 100%;
     min-width: 0;
+  }
+
+  .game-modal-backdrop {
+    padding: 10px;
+  }
+
+  .game-modal-card {
+    max-width: calc(100vw - 20px);
+    max-height: calc(100vh - 20px);
+    gap: 11px;
+    padding: 14px;
   }
 }
