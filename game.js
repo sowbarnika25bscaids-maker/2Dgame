@@ -606,6 +606,7 @@ const PALETTE = {
 
 const GAME_LIFECYCLE_STATES = Object.freeze({
   PLAYING: "PLAYING",
+  PAUSED: "PAUSED",
   LEVEL_TRANSITION: "LEVEL_TRANSITION",
   FAILED: "FAILED",
   ALL_LEVELS_COMPLETED: "ALL_LEVELS_COMPLETED"
@@ -853,7 +854,15 @@ const hudElements = {
   lastRenderedSpoolRemaining: null,
   lastRenderedSpoolEmpty: null,
   statusText: null,
-  statusLed: null
+  statusLed: null,
+  gameModal: null,
+  gameModalTitle: null,
+  gameModalMessage: null,
+  gameModalScore: null,
+  btnResume: null,
+  btnRetryLevel: null,
+  btnRestartCampaign: null,
+  btnPlayAgain: null
 };
 
 /* ==========================================================================
@@ -886,9 +895,13 @@ function initGame() {
   initHud();
   resizeCanvas();
   initInteraction();
+  initPauseControls();
   initAudioControl();
 
-  window.addEventListener("resize", resizeCanvas);
+  if (!gameState.interaction.resizeBound) {
+    window.addEventListener("resize", resizeCanvas);
+    gameState.interaction.resizeBound = true;
+  }
 
   // Start the main game loop
   setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
@@ -1183,10 +1196,11 @@ function endLogicalFrame(ctx) {
  */
 function initInteraction() {
   const canvas = viewport.canvas;
-  if (!canvas) {
+  if (!canvas || gameState.interaction.listenersBound) {
     return;
   }
 
+  gameState.interaction.listenersBound = true;
   canvas.addEventListener("mousemove", handleCanvasMouseMove);
   canvas.addEventListener("mousedown", handleCanvasMouseDown);
   canvas.addEventListener("mouseup", handleCanvasMouseUp);
@@ -1195,6 +1209,61 @@ function initInteraction() {
   // Clear pressed state safely if the button is released outside the canvas
   window.addEventListener("mouseup", handleWindowMouseUp);
   window.addEventListener("blur", handleCanvasMouseLeave);
+}
+
+/**
+ * Registers Escape-key and Resume-button pause controls once.
+ */
+function initPauseControls() {
+  if (gameState.interaction.pauseControlsBound) {
+    return;
+  }
+
+  gameState.interaction.pauseControlsBound = true;
+  window.addEventListener("keydown", handleKeyDown);
+
+  if (hudElements.btnResume) {
+    hudElements.btnResume.addEventListener("click", handleResumeButtonClick);
+  }
+}
+
+function handleKeyDown(event) {
+  if (event.key !== "Escape") {
+    return;
+  }
+
+  const state = gameState.lifecycleState;
+  const isToggleState =
+    state === GAME_LIFECYCLE_STATES.PLAYING ||
+    state === GAME_LIFECYCLE_STATES.PAUSED;
+  if (!isToggleState) {
+    return;
+  }
+
+  if (event.repeat) {
+    event.preventDefault();
+    return;
+  }
+
+  if (state === GAME_LIFECYCLE_STATES.PLAYING) {
+    if (pauseGame()) {
+      event.preventDefault();
+    }
+    return;
+  }
+
+  if (state === GAME_LIFECYCLE_STATES.PAUSED) {
+    if (resumeGame()) {
+      event.preventDefault();
+    }
+  }
+}
+
+function handleResumeButtonClick() {
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PAUSED) {
+    return false;
+  }
+  return resumeGame();
 }
 
 /**
@@ -1248,6 +1317,139 @@ function setGameLifecycleState(nextState) {
     throw new Error(`Invalid game lifecycle state: ${nextState}`);
   }
   gameState.lifecycleState = nextState;
+}
+
+/**
+ * Transitions from PLAYING into PAUSED, safely cancelling any active winding
+ * drag, clearing stale input state, and showing the Pause overlay.
+ * @returns {boolean} True if pause succeeded, false if rejected by current state.
+ */
+function pauseGame() {
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PLAYING ||
+    gameState.failure.isFailed ||
+    gameState.objective.isComplete ||
+    progression.transitionPending ||
+    progression.allLevelsCompleted
+  ) {
+    return false;
+  }
+
+  const interaction = gameState.interaction;
+  interaction.isMouseDown = false;
+  interaction.isInside = false;
+  interaction.statusHoldTimer = 0;
+
+  if (gameState.winding.isWinding) {
+    stopWinding();
+  }
+
+  updateBobbinInteraction();
+  updateCanvasCursorVisibility(false);
+
+  setGameLifecycleState(GAME_LIFECYCLE_STATES.PAUSED);
+  interaction.state = "PAUSED";
+  interaction.statusHoldTimer = 0;
+  setInteractionStatus("PAUSED", "amber");
+  showPauseOverlay();
+  return true;
+}
+
+/**
+ * Transitions from PAUSED back to PLAYING, hiding #gameModal and resetting
+ * pointer/winding drag flags so no prior drag resumes automatically.
+ * @returns {boolean} True if resume succeeded, false if not paused.
+ */
+function resumeGame() {
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PAUSED) {
+    return false;
+  }
+
+  hideGameOverlay();
+
+  const interaction = gameState.interaction;
+  interaction.isMouseDown = false;
+  interaction.isInside = false;
+  interaction.statusHoldTimer = 0;
+  interaction.state = "READY_TO_WIND";
+
+  const winding = gameState.winding;
+  winding.isWinding = false;
+  winding.direction = null;
+  winding.hasAdvancedThisDrag = false;
+  winding.previewPoint = null;
+  winding.visualPreviewPoint = null;
+
+  updateBobbinInteraction();
+  updateThreadPath();
+
+  setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
+  setInteractionStatus("READY TO WIND", "teal");
+  return true;
+}
+
+function showPauseOverlay() {
+  const modal = hudElements.gameModal;
+  if (!modal) {
+    return;
+  }
+
+  if (hudElements.gameModalTitle) {
+    hudElements.gameModalTitle.textContent = "GAME PAUSED";
+  }
+  if (hudElements.gameModalMessage) {
+    hudElements.gameModalMessage.textContent = "Turbine winding paused.";
+  }
+  if (hudElements.gameModalScore) {
+    const score = Number.isFinite(gameState.score.current)
+      ? Math.max(GAME_CONFIG.scoring.minimumScore, Math.floor(gameState.score.current))
+      : GAME_CONFIG.scoring.initialScore;
+    hudElements.gameModalScore.textContent = score.toLocaleString();
+  }
+
+  if (hudElements.btnResume) {
+    hudElements.btnResume.hidden = false;
+  }
+  if (hudElements.btnRetryLevel) {
+    hudElements.btnRetryLevel.hidden = true;
+  }
+  if (hudElements.btnRestartCampaign) {
+    hudElements.btnRestartCampaign.hidden = true;
+  }
+  if (hudElements.btnPlayAgain) {
+    hudElements.btnPlayAgain.hidden = true;
+  }
+
+  modal.hidden = false;
+
+  if (
+    hudElements.btnResume &&
+    !hudElements.btnResume.hidden &&
+    typeof hudElements.btnResume.focus === "function"
+  ) {
+    hudElements.btnResume.focus({ preventScroll: true });
+  }
+}
+
+function hideGameOverlay() {
+  const modal = hudElements.gameModal;
+  if (modal) {
+    const activeEl = document.activeElement;
+    if (activeEl && modal.contains(activeEl) && typeof activeEl.blur === "function") {
+      activeEl.blur();
+    }
+    modal.hidden = true;
+  }
+
+  const canvas = viewport.canvas;
+  if (
+    canvas &&
+    (canvas.hasAttribute("tabindex") || canvas.tabIndex >= 0) &&
+    typeof canvas.focus === "function"
+  ) {
+    canvas.focus({ preventScroll: true });
+  }
 }
 
 function handleCanvasMouseMove(event) {
@@ -1363,7 +1565,10 @@ function handleCanvasMouseUp(event) {
   }
 
   const interaction = gameState.interaction;
-  if (gameState.failure.isFailed) {
+  if (
+    gameState.failure.isFailed ||
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED
+  ) {
     interaction.isMouseDown = false;
     return;
   }
@@ -1389,7 +1594,10 @@ function handleCanvasMouseUp(event) {
 
 function handleWindowMouseUp() {
   const interaction = gameState.interaction;
-  if (gameState.failure.isFailed) {
+  if (
+    gameState.failure.isFailed ||
+    gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED
+  ) {
     interaction.isMouseDown = false;
     return;
   }
@@ -2462,7 +2670,9 @@ function gameLoop(timestamp) {
   const dt = Math.min(Math.max(rawDelta, 0), GAME_CONFIG.maxDeltaTime);
   gameState.lastTimestamp = timestamp;
 
-  update(dt);
+  if (gameState.lifecycleState !== GAME_LIFECYCLE_STATES.PAUSED) {
+    update(dt);
+  }
   render();
 
   requestAnimationFrame(gameLoop);
@@ -2477,6 +2687,10 @@ function gameLoop(timestamp) {
  * @param {number} dt - Elapsed time since last frame in seconds.
  */
 function update(dt) {
+  if (gameState.lifecycleState === GAME_LIFECYCLE_STATES.PAUSED) {
+    return;
+  }
+
   updateVisualEffectParticles(dt);
 
   if (
@@ -5784,6 +5998,14 @@ function initHud() {
   hudElements.spoolFill = document.getElementById("hudSpoolFill");
   hudElements.statusText = document.getElementById("hudStatusText");
   hudElements.statusLed = document.getElementById("hudStatusLed");
+  hudElements.gameModal = document.getElementById("gameModal");
+  hudElements.gameModalTitle = document.getElementById("gameModalTitle");
+  hudElements.gameModalMessage = document.getElementById("gameModalMessage");
+  hudElements.gameModalScore = document.getElementById("gameModalScore");
+  hudElements.btnResume = document.getElementById("btnResume");
+  hudElements.btnRetryLevel = document.getElementById("btnRetryLevel");
+  hudElements.btnRestartCampaign = document.getElementById("btnRestartCampaign");
+  hudElements.btnPlayAgain = document.getElementById("btnPlayAgain");
 
   syncHudDisplay();
 }
