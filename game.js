@@ -797,9 +797,10 @@ const gameState = {
     hasTriggered: false,
     reason: null
   },
-  // Phase 17 cumulative score and one-time event keys
+  // Phase 17 & 34E cumulative score, level snapshot, and one-time event keys
   score: {
     current: GAME_CONFIG.scoring.initialScore,
+    scoreAtLevelStart: GAME_CONFIG.scoring.initialScore,
     awardedEvents: [],
     lastChangeReason: ""
   },
@@ -893,6 +894,7 @@ function initGame() {
   initializeThread();
   initFog();
   initHud();
+  captureScoreAtLevelStart();
   resizeCanvas();
   initInteraction();
   initPauseControls();
@@ -2502,6 +2504,34 @@ function awardScoreOnce(eventKey, amount, reason) {
 }
 
 /**
+ * Captures the current cumulative score at the start of a level attempt
+ * so future retry logic can restore without score-farming duplicates.
+ */
+function captureScoreAtLevelStart() {
+  const cfg = GAME_CONFIG.scoring;
+  const current = Number.isFinite(gameState.score.current)
+    ? Math.max(cfg.minimumScore, Math.min(cfg.maximumScore, Math.round(gameState.score.current)))
+    : cfg.initialScore;
+  gameState.score.scoreAtLevelStart = current;
+  return current;
+}
+
+/**
+ * Restores only the cumulative score back to the current level's start snapshot
+ * and updates the score HUD readout.
+ */
+function restoreScoreToLevelStart() {
+  const cfg = GAME_CONFIG.scoring;
+  const snapshot = Number.isFinite(gameState.score.scoreAtLevelStart)
+    ? Math.max(cfg.minimumScore, Math.min(cfg.maximumScore, Math.round(gameState.score.scoreAtLevelStart)))
+    : cfg.initialScore;
+  gameState.score.current = snapshot;
+  gameState.score.lastChangeReason = "restore-level-start";
+  updateScoreHud();
+  return snapshot;
+}
+
+/**
  * Expires temporary objective feedback while keeping completion persistent.
  * @param {number} dt
  */
@@ -2872,23 +2902,15 @@ function processPendingLevelTransition() {
 }
 
 /**
- * Loads a level after successful completion without resetting global systems.
+ * Resets level-specific gameplay state (timer, spool, objective, winding,
+ * input, thread visuals, tension, torque surge, failure guard, transient VFX)
+ * while preserving campaign-wide state (cumulative score, scoreAtLevelStart,
+ * awardedEvents, elapsedTime, audio mute/AudioContext, turbine angle, fog).
  * @param {number} levelIndex
+ * @returns {boolean}
  */
-function initializeNextLevel(levelIndex) {
+function applyLevelReset(levelIndex) {
   const level = GAME_CONFIG.levels[levelIndex];
-  const progression = gameState.levelProgression;
-  if (
-    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.LEVEL_TRANSITION ||
-    gameState.failure.isFailed ||
-    !gameState.objective.isComplete ||
-    !progression.transitionPending ||
-    gameState.winding.isWinding ||
-    gameState.interaction.isMouseDown
-  ) {
-    return false;
-  }
-
   if (
     !level ||
     !Number.isFinite(level.timerSeconds) ||
@@ -2902,9 +2924,15 @@ function initializeNextLevel(levelIndex) {
     throw new Error(`Invalid level configuration at index ${levelIndex}.`);
   }
 
+  const progression = gameState.levelProgression;
   progression.currentLevelIndex = levelIndex;
   progression.currentLevelId = level.id;
   progression.transitionPending = false;
+
+  const failure = gameState.failure;
+  failure.isFailed = false;
+  failure.hasTriggered = false;
+  failure.reason = null;
 
   gameState.hud.levelText = level.label;
   gameState.hud.timerSeconds = level.timerSeconds;
@@ -2940,13 +2968,72 @@ function initializeNextLevel(levelIndex) {
   interaction.statusHoldTimer = 0;
   clearBobbinSelection();
   updateBobbinInteraction();
+  updateCanvasCursorVisibility(false);
+
+  const tensionCfg = GAME_CONFIG.tension;
+  const tension = gameState.tension;
+  tension.current = tensionCfg.baseline;
+  tension.target = tensionCfg.baseline;
+  tension.state = classifyTensionState(tensionCfg.baseline);
+  tension.radialDeviation = 0;
+  tension.dragStretch = 0;
+  tension.pathLength = 0;
+  tension.invalidPullPenalty = 0;
+  tension.invalidPenaltyCooldown = 0;
+  gameState.hud.tensionPercent = Math.round(tensionCfg.baseline);
+  gameState.hud.tensionLabel = tension.state;
+
+  const surge = gameState.torqueSurge;
+  surge.phase = "waiting";
+  surge.phaseElapsed = 0;
+  surge.timeUntilNextSurge = GAME_CONFIG.torqueSurges.initialDelay;
+  surge.activeStrength = 0;
+  surge.lastStrength = 0;
+
+  const turbineCfg = GAME_CONFIG.turbine;
+  const turbine = gameState.turbine;
+  turbine.reverseTorque = 0;
+  turbine.angularVelocity = turbineCfg.baseRotationSpeed;
+  turbine.targetVelocity = turbineCfg.baseRotationSpeed;
+  turbine.rotationSpeed = turbineCfg.baseRotationSpeed;
+  turbine.rotationDirection = turbineCfg.direction;
+  turbine.isBackspinning = false;
+
+  gameState.visualEffects.particles = [];
 
   gameState.thread.targetPointId = "bobbin-pt-8";
-  updateThreadPath();
+  initializeThread();
 
+  hideGameOverlay();
   setInteractionStatus("READY TO WIND", "teal");
   syncHudDisplay();
   setGameLifecycleState(GAME_LIFECYCLE_STATES.PLAYING);
+  return true;
+}
+
+/**
+ * Loads a level after successful completion without resetting global systems.
+ * @param {number} levelIndex
+ */
+function initializeNextLevel(levelIndex) {
+  const progression = gameState.levelProgression;
+  if (
+    gameState.lifecycleState !== GAME_LIFECYCLE_STATES.LEVEL_TRANSITION ||
+    gameState.failure.isFailed ||
+    !gameState.objective.isComplete ||
+    !progression.transitionPending ||
+    gameState.winding.isWinding ||
+    gameState.interaction.isMouseDown
+  ) {
+    return false;
+  }
+
+  if (!applyLevelReset(levelIndex)) {
+    return false;
+  }
+
+  captureScoreAtLevelStart();
+  const level = GAME_CONFIG.levels[levelIndex];
   queueAudioEffect("levelTransition", `level-start:${level.id}`);
   return true;
 }
