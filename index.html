@@ -11,7 +11,7 @@
 <body>
   <main class="game-shell">
     <!-- Phase 1: Single-screen responsive 2D game canvas -->
-    <canvas id="gameCanvas" aria-label="Hydroelectric Turbine Pit Game Canvas"></canvas>
+    <canvas id="gameCanvas" tabindex="-1" aria-label="Hydroelectric Turbine Pit Game Canvas"></canvas>
 
     <!-- Phase 2: Industrial HUD Overlay (pointer-events disabled for future canvas input) -->
     <div class="hud-overlay" aria-label="Game Heads-Up Display">
@@ -26,7 +26,7 @@
           <div class="hud-objective">
             <span class="hud-label">OBJECTIVE</span>
             <span id="hudObjective" class="hud-value hud-value--accent">COMPLETE THE THREAD PATTERN</span>
-            <span id="hudObjectiveProgress" class="hud-objective-progress">0 / 8 · NEXT 01</span>
+            <span id="hudObjectiveProgress" class="hud-objective-progress" aria-live="polite" aria-atomic="true">0 / 8 · NEXT 01</span>
             <span id="hudPatternSequence" class="hud-pattern-sequence" aria-label="Required seam pattern"></span>
           </div>
         </section>
@@ -88,7 +88,7 @@
             </div>
             <div class="hud-status-body">
               <span id="hudStatusLed" class="status-led status-led--teal" aria-hidden="true"></span>
-              <span id="hudStatusText" class="hud-status-text">READY</span>
+              <span id="hudStatusText" class="hud-status-text" aria-live="polite" aria-atomic="true">READY</span>
             </div>
           </section>
         </div>

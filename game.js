@@ -837,6 +837,7 @@ const hudElements = {
   level: null,
   objective: null,
   objectiveProgress: null,
+  lastRenderedObjectiveProgress: null,
   patternSequence: null,
   scoreValue: null,
   timer: null,
@@ -865,7 +866,8 @@ const hudElements = {
   btnResume: null,
   btnRetryLevel: null,
   btnRestartCampaign: null,
-  btnPlayAgain: null
+  btnPlayAgain: null,
+  lastFocusedBeforeModal: null
 };
 
 /* ==========================================================================
@@ -1267,6 +1269,7 @@ function initPauseControls() {
 
   gameState.interaction.pauseControlsBound = true;
   window.addEventListener("keydown", handleKeyDown);
+  document.addEventListener("focusin", handleModalFocusIn);
 
   if (hudElements.btnResume) {
     hudElements.btnResume.addEventListener("click", handleResumeButtonClick);
@@ -1282,7 +1285,111 @@ function initPauseControls() {
   }
 }
 
+function isElementVisibleForFocus(element) {
+  if (!element || !element.isConnected || element.hidden || element.disabled) {
+    return false;
+  }
+  if (typeof element.closest === "function" && (element.closest("[hidden]") || element.closest('[aria-hidden="true"]'))) {
+    return false;
+  }
+  if (typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(element);
+    if (style && (style.display === "none" || style.visibility === "hidden")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getModalFocusableElements() {
+  const modal = hudElements.gameModal;
+  if (!modal || modal.hidden) {
+    return [];
+  }
+
+  const candidates = modal.querySelectorAll(
+    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+  );
+  const focusables = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (
+      modal.contains(candidate) &&
+      isElementVisibleForFocus(candidate) &&
+      typeof candidate.focus === "function" &&
+      candidate.tabIndex >= 0
+    ) {
+      focusables.push(candidate);
+    }
+  }
+  return focusables;
+}
+
+function canRestoreFocusElement(element, modal) {
+  if (
+    !element ||
+    element === document.body ||
+    element === document.documentElement ||
+    (modal && modal.contains(element))
+  ) {
+    return false;
+  }
+  if (!isElementVisibleForFocus(element) || typeof element.focus !== "function") {
+    return false;
+  }
+  return element.hasAttribute("tabindex") || element.tabIndex >= 0;
+}
+
+function handleModalFocusIn(event) {
+  const modal = hudElements.gameModal;
+  if (!modal || modal.hidden) {
+    return;
+  }
+
+  const target = event.target;
+  if (target && modal.contains(target)) {
+    return;
+  }
+
+  const focusables = getModalFocusableElements();
+  if (focusables.length > 0) {
+    focusables[0].focus({ preventScroll: true });
+  }
+}
+
+function handleModalTabKey(event) {
+  const modal = hudElements.gameModal;
+  if (!modal || modal.hidden) {
+    return false;
+  }
+
+  const focusables = getModalFocusableElements();
+  event.preventDefault();
+  if (focusables.length === 0) {
+    return true;
+  }
+
+  const currentIndex = focusables.indexOf(document.activeElement);
+  let nextIndex = 0;
+  if (event.shiftKey) {
+    nextIndex = currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1;
+  } else {
+    nextIndex =
+      currentIndex === -1 || currentIndex === focusables.length - 1
+        ? 0
+        : currentIndex + 1;
+  }
+
+  focusables[nextIndex].focus({ preventScroll: true });
+  return true;
+}
+
 function handleKeyDown(event) {
+  if (event.key === "Tab") {
+    handleModalTabKey(event);
+    return;
+  }
+
   if (event.key !== "Escape") {
     return;
   }
@@ -1488,6 +1595,14 @@ function renderGameOverlay({
     return;
   }
 
+  const wasModalHidden = modal.hidden;
+  if (wasModalHidden) {
+    const activeEl = document.activeElement;
+    hudElements.lastFocusedBeforeModal = canRestoreFocusElement(activeEl, modal)
+      ? activeEl
+      : null;
+  }
+
   if (hudElements.gameModalTitle) {
     hudElements.gameModalTitle.textContent = title;
   }
@@ -1583,12 +1698,20 @@ function showVictoryOverlay() {
 
 function hideGameOverlay() {
   const modal = hudElements.gameModal;
+  const previouslyFocused = hudElements.lastFocusedBeforeModal;
+  hudElements.lastFocusedBeforeModal = null;
+
   if (modal) {
     const activeEl = document.activeElement;
     if (activeEl && modal.contains(activeEl) && typeof activeEl.blur === "function") {
       activeEl.blur();
     }
     modal.hidden = true;
+  }
+
+  if (canRestoreFocusElement(previouslyFocused, modal)) {
+    previouslyFocused.focus({ preventScroll: true });
+    return;
   }
 
   const canvas = viewport.canvas;
@@ -6751,21 +6874,25 @@ function updateObjectiveHud() {
   if (hudElements.objectiveProgress) {
     const completed = objective.completedPatternPositions.length;
     const total = objective.requiredPattern.length;
+    let nextProgressText = "";
     if (objective.isComplete) {
-      hudElements.objectiveProgress.textContent = `COMPLETE · ${total} / ${total}`;
+      nextProgressText = `COMPLETE · ${total} / ${total}`;
     } else if (objective.lastAttempt === "incorrect" && objective.feedbackTimer > 0) {
       const expectedId = objective.remainingPositions[0];
       const expectedPoint = gameState.bobbinPoints.find((point) => point.id === expectedId);
       const expectedLabel = expectedPoint ? String(expectedPoint.index + 1).padStart(2, "0") : "--";
-      hudElements.objectiveProgress.textContent =
-        `MISSED · EXPECTED ${expectedLabel} · ${completed} / ${total}`;
+      nextProgressText = `MISSED · EXPECTED ${expectedLabel} · ${completed} / ${total}`;
     } else {
       const nextId = objective.remainingPositions[0];
       const nextPoint = gameState.bobbinPoints.find((point) => point.id === nextId);
       const nextLabel = nextPoint ? ` · NEXT ${String(nextPoint.index + 1).padStart(2, "0")}` : "";
       const correctLabel = objective.lastAttempt === "correct" ? "CORRECT · " : "";
-      hudElements.objectiveProgress.textContent =
-        `${correctLabel}${completed} / ${total}${nextLabel}`;
+      nextProgressText = `${correctLabel}${completed} / ${total}${nextLabel}`;
+    }
+
+    if (hudElements.lastRenderedObjectiveProgress !== nextProgressText) {
+      hudElements.lastRenderedObjectiveProgress = nextProgressText;
+      hudElements.objectiveProgress.textContent = nextProgressText;
     }
   }
 }
